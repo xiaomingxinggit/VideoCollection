@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川素材请求采集
 // @namespace    VideoCollection
-// @version      1.7.3
+// @version      1.7.4
 // @description  采集千川素材与抖店自营视频，支持单页 CSV 与双页 Excel 汇总导出。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -235,30 +235,32 @@ const videoCollectionWorkbook = (() => {
     return '未归类';
   }
 
-  function buildQianchuanGroupRows(rows) {
+  function groupByKaomoji(rows, createBucket, accumulate, sortFn) {
     const buckets = new Map();
     for (const item of KAOMOJI_ENUM) {
-      buckets.set(item.label, {
-        label: item.label, totalCount: 0, spendCents: 0, impressions: 0, liveCount: 0, productCount: 0,
-      });
+      buckets.set(item.label, createBucket(item.label));
     }
-    const fallback = {
-      label: '未归类', totalCount: 0, spendCents: 0, impressions: 0, liveCount: 0, productCount: 0,
-    };
-
+    const fallback = createBucket('未归类');
     for (const row of rows) {
-      const label = matchKaomojiGroup(row.title);
-      const target = buckets.get(label) ?? fallback;
-      target.totalCount += 1;
-      target.spendCents += Math.round((Number(row.spendYuan) || 0) * 100);
-      target.impressions += Number(row.impressions) || 0;
-      if (row.promotionType === '推直播间') target.liveCount += 1;
-      else if (row.promotionType === '推商品') target.productCount += 1;
+      const target = buckets.get(matchKaomojiGroup(row.title)) ?? fallback;
+      accumulate(target, row);
     }
+    return [...[...buckets.values()].sort(sortFn), fallback];
+  }
 
-    const ordered = [...buckets.values()]
-      .sort((a, b) => b.spendCents - a.spendCents || b.impressions - a.impressions);
-    ordered.push(fallback);
+  function buildQianchuanGroupRows(rows) {
+    const ordered = groupByKaomoji(
+      rows,
+      (label) => ({ label, totalCount: 0, spendCents: 0, impressions: 0, liveCount: 0, productCount: 0 }),
+      (target, row) => {
+        target.totalCount += 1;
+        target.spendCents += Math.round((Number(row.spendYuan) || 0) * 100);
+        target.impressions += Number(row.impressions) || 0;
+        if (row.promotionType === '推直播间') target.liveCount += 1;
+        else if (row.promotionType === '推商品') target.productCount += 1;
+      },
+      (a, b) => b.spendCents - a.spendCents || b.impressions - a.impressions,
+    );
 
     const totals = ordered.reduce((acc, item) => ({
       totalCount: acc.totalCount + item.totalCount,
@@ -286,6 +288,29 @@ const videoCollectionWorkbook = (() => {
         totals.liveCount,
         totals.productCount,
       ],
+    ];
+  }
+
+  function buildCompassGroupRows(rows) {
+    const ordered = groupByKaomoji(
+      rows,
+      (label) => ({ label, totalCount: 0, watchCount: 0 }),
+      (target, row) => {
+        target.totalCount += 1;
+        target.watchCount += Number(row.watchCount) || 0;
+      },
+      (a, b) => b.watchCount - a.watchCount || b.totalCount - a.totalCount,
+    );
+
+    const totals = ordered.reduce((acc, item) => ({
+      totalCount: acc.totalCount + item.totalCount,
+      watchCount: acc.watchCount + item.watchCount,
+    }), { totalCount: 0, watchCount: 0 });
+
+    return [
+      ['颜文字记号', '视频合计（条）', '观看次数合计'],
+      ...ordered.map((item) => [item.label, item.totalCount, item.watchCount]),
+      ['合计', totals.totalCount, totals.watchCount],
     ];
   }
 
@@ -323,7 +348,7 @@ const videoCollectionWorkbook = (() => {
     XLSX.utils.book_append_sheet(workbook, groupSheet, '千川分组汇总');
   }
 
-  function appendCompassSheet(workbook, rows) {
+  function appendCompassSheets(workbook, rows) {
     const compassRows = [
       ['标题', '观看次数'],
       ...rows.map((row) => [row.title, row.watchCount]),
@@ -333,24 +358,31 @@ const videoCollectionWorkbook = (() => {
     compassSheet['!autofilter'] = { ref: compassSheet['!ref'] || 'A1:B1' };
     setNumberFormat(compassSheet, 1, rows.length, '#,##0');
     XLSX.utils.book_append_sheet(workbook, compassSheet, '自营视频');
+
+    const groupRows = buildCompassGroupRows(rows);
+    const groupSheet = XLSX.utils.aoa_to_sheet(groupRows);
+    groupSheet['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 18 }];
+    groupSheet['!autofilter'] = { ref: groupSheet['!ref'] || 'A1:C1' };
+    setNumberFormat(groupSheet, 1, groupRows.length - 1, '#,##0');
+    setNumberFormat(groupSheet, 2, groupRows.length - 1, '#,##0');
+    XLSX.utils.book_append_sheet(workbook, groupSheet, '自营视频分组汇总');
+  }
+
+  function createSingleWorkbook(appendSheets, rows) {
+    if (typeof XLSX === 'undefined' || !XLSX?.utils) {
+      throw new Error('Excel 组件未加载，请刷新页面后重试。');
+    }
+    const workbook = XLSX.utils.book_new();
+    appendSheets(workbook, rows);
+    return workbook;
   }
 
   function buildQianchuanWorkbook(snapshot) {
-    if (typeof XLSX === 'undefined' || !XLSX?.utils) {
-      throw new Error('Excel 组件未加载，请刷新页面后重试。');
-    }
-    const workbook = XLSX.utils.book_new();
-    appendQianchuanSheets(workbook, snapshot.rows);
-    return workbook;
+    return createSingleWorkbook(appendQianchuanSheets, snapshot.rows);
   }
 
   function buildCompassWorkbook(snapshot) {
-    if (typeof XLSX === 'undefined' || !XLSX?.utils) {
-      throw new Error('Excel 组件未加载，请刷新页面后重试。');
-    }
-    const workbook = XLSX.utils.book_new();
-    appendCompassSheet(workbook, snapshot.rows);
-    return workbook;
+    return createSingleWorkbook(appendCompassSheets, snapshot.rows);
   }
 
   function downloadQianchuan(snapshot) {
@@ -375,7 +407,7 @@ const videoCollectionWorkbook = (() => {
 
     const workbook = XLSX.utils.book_new();
     appendQianchuanSheets(workbook, state.qianchuan.rows);
-    appendCompassSheet(workbook, state.compass.rows);
+    appendCompassSheets(workbook, state.compass.rows);
     return workbook;
   }
 
@@ -412,9 +444,10 @@ const videoCollectionWorkbook = (() => {
   }
 
   return {
-    begin, buildCompassWorkbook, buildQianchuanGroupRows, buildQianchuanWorkbook, buildWorkbook,
-    downloadCombined, downloadCompass, downloadQianchuan, invalidate, matchKaomojiGroup,
-    read, save, storageKeys, subscribe, summary, unsubscribe,
+    begin, buildCompassGroupRows, buildCompassWorkbook, buildQianchuanGroupRows,
+    buildQianchuanWorkbook, buildWorkbook, downloadCombined, downloadCompass,
+    downloadQianchuan, invalidate, matchKaomojiGroup, read, save, storageKeys,
+    subscribe, summary, unsubscribe,
   };
 })();
 

@@ -399,7 +399,7 @@ test('shared storage combines matching page snapshots into a two-sheet workbook'
   assert.equal(state.ready, true);
   assert.deepEqual(JSON.parse(JSON.stringify(state.items.map((item) => item.state))), ['done', 'done']);
   const result = workbook.module.buildWorkbook(state);
-  assert.deepEqual(result.SheetNames, ['千川素材', '千川分组汇总', '自营视频']);
+  assert.deepEqual(result.SheetNames, ['千川素材', '千川分组汇总', '自营视频', '自营视频分组汇总']);
   assert.equal(result.Sheets['千川素材'].D2.v, 1234.56);
   assert.equal(result.Sheets['千川素材'].D2.t, 'n');
   assert.equal(result.Sheets['千川素材'].E2.v, 45678);
@@ -409,7 +409,7 @@ test('shared storage combines matching page snapshots into a two-sheet workbook'
   const filename = workbook.module.downloadCombined();
   assert.equal(filename, 'video-collection-summary-2026-11-01_2026-11-25.xlsx');
   assert.equal(workbook.downloads.length, 1);
-  assert.deepEqual(workbook.downloads[0].workbook.SheetNames, ['千川素材', '千川分组汇总', '自营视频']);
+  assert.deepEqual(workbook.downloads[0].workbook.SheetNames, ['千川素材', '千川分组汇总', '自营视频', '自营视频分组汇总']);
   assert.deepEqual(JSON.parse(JSON.stringify(workbook.downloads[0].options)), { compression: true });
 });
 
@@ -739,10 +739,21 @@ test('Qianchuan kaomoji grouping accumulates live and product spend and impressi
   });
   assert.deepEqual(singleWorkbook.SheetNames, ['千川素材', '千川分组汇总']);
 
+  const compassRows = [
+    { title: '自营视频一 ww #标签', watchCount: 30001 },
+    { title: '自营视频二 ww #其他', watchCount: 40000 },
+    { title: '普通无记号视频', watchCount: 25000 },
+  ];
+  const compassGrouped = JSON.parse(JSON.stringify(workbook.module.buildCompassGroupRows(compassRows)));
+  assert.deepEqual(compassGrouped[0], ['颜文字记号', '视频合计（条）', '观看次数合计']);
+  assert.deepEqual(compassGrouped.find((r) => r[0] === 'ww'), ['ww', 2, 70001]);
+  assert.deepEqual(compassGrouped.find((r) => r[0] === '未归类'), ['未归类', 1, 25000]);
+  assert.deepEqual(compassGrouped[compassGrouped.length - 1], ['合计', 3, 95001]);
+
   const compassWorkbook = workbook.module.buildCompassWorkbook({
     startDate: '2026-11-01',
     endDate: '2026-11-25',
-    rows: [{ title: '自营视频标题', watchCount: 30001 }],
+    rows: compassRows,
   });
-  assert.deepEqual(compassWorkbook.SheetNames, ['自营视频']);
+  assert.deepEqual(compassWorkbook.SheetNames, ['自营视频', '自营视频分组汇总']);
 });
