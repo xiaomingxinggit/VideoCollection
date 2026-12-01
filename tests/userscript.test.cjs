@@ -279,7 +279,7 @@ test('floating controls use per-page defaults, fit short windows, and only persi
   assert.match(userscriptSource, /storeFloatingPosition\(positionKeys\[drag\.kind\], position\)/);
 });
 
-test('userscript bridges Vue into Element Plus without leaking page globals', () => {
+test('userscript bridges Vue into Element Plus and restores globals on skipped Compass pages', () => {
   const bridges = [...userscriptSource.matchAll(/@require\s+(data:text\/javascript;base64,\S+)/g)]
     .map((match) => Buffer.from(match[1].split(',')[1], 'base64').toString('utf8'))
     .filter((source) => source.includes('__vcGlobal'));
@@ -296,7 +296,9 @@ test('userscript bridges Vue into Element Plus without leaking page globals', ()
     Vue: sandboxVue,
     ElementPlus: sandboxElementPlus,
     unsafeWindow: pageWindow,
+    location: new URL('https://compass.jinritemai.com/shop/video/overview'),
   };
+  sandbox.window = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(`
     (() => {
@@ -311,7 +313,7 @@ test('userscript bridges Vue into Element Plus without leaking page globals', ()
         pageElementPlus: unsafeWindow.ElementPlus,
       };
       globalThis.__bridgeResult = { Vue, ElementPlus };
-      __vcRestoreFrameworkGlobals();
+      ${userscriptSource}
     })();
   `, sandbox);
 
