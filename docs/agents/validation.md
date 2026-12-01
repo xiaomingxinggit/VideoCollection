@@ -13,6 +13,10 @@ Run these commands from the repository root:
 - `git diff --check` detects whitespace errors before staging.
 - `git status --short --branch` confirms the branch and intended changes.
 
+For calculator or sync-service changes, run `npm test` and `npm run build`
+from `web/`. Server tests exercise real HTTP requests and temporary storage;
+they do not exercise Tampermonkey permissions or the real commerce pages.
+
 ## Browser Verification
 
 For browser verification, install the script and reload each target page. On
@@ -24,8 +28,11 @@ descending scan; its CSV contains only `标题` and `观看次数`.
 Check both `SUN` and `Dark` themes at desktop and narrow widths. Theme changes,
 panel dragging, and date controls must not alter request-capture behavior.
 
-Verify the combined Excel button stays disabled until both page snapshots use
-the same dates, while each page's CSV remains independently downloadable.
+Verify the Sync button stays disabled until both page snapshots are complete,
+use the same dates, belong to compatible shops, and were collected within
+24 hours of each other. Single-page Excel remains independently downloadable.
+The shared `syncFiles` callback calls `syncCombined()`; the old combined
+download function is no longer the panel's action.
 
 Report which checks ran and their results. State when browser verification
 was not performed; do not present automated tests as browser evidence.
@@ -33,9 +40,39 @@ was not performed; do not present automated tests as browser evidence.
 For shop identification, verify Qianchuan account-info responses through both
 fetch and XHR, and Compass's `unify_track` XHR response. Confirm the panel uses
 the verified shop name, late responses cannot overwrite a new account, and
-Compass resolves names only by the matching shop ID. Single-page and combined
-Excel filenames use `店铺名称-来源-YYYY-MM-DD_HH-mm-ss.xlsx`, with source `千川`,
+Compass resolves names only by the matching shop ID. Local single-page and
+combined Excel filenames use `店铺名称-来源-YYYY-MM-DD_HH-mm-ss.xlsx`, with source `千川`,
 `抖店`, or `抖店+千川`. Use the collection's shop name (`店铺未识别` when unknown)
 and the current download time in `Asia/Shanghai`, not the collection period;
 known different shops cannot be combined. Check long names at narrow widths in
 both themes. Excel exports retain only the original detail sheets.
+Synced downloads reuse their stored filename, whose time is the server's
+received time in `Asia/Shanghai`; that time is also not the reporting period.
+
+## Sync Verification
+
+Start `npm run dev` in `web/`, install the current userscript, and reload both
+target pages. Check manager permission for `GM_xmlhttpRequest` to
+`127.0.0.1`, then send a completed pair using Sync. Confirm in-progress,
+success, disconnected-service, timeout, and retry feedback without changing
+the collection state. Do not record the connection token or request secrets.
+
+In the calculator, open Sync Files from the header. Verify the shop, actual
+reporting period, source rows, and received time; selecting files from the
+same period adds them to the existing result table. Different periods must
+not mix. Repeated sync of the same capture must not increase totals; a newer
+capture updates that source, and shared source snapshots count once across
+selected records. Refresh/restart must retain the backend records without
+silently restoring or adding them to the current calculation.
+
+Download a synced XLSX and upload it through the manual dialog. Check
+`Custprops.VideoCollectionSync` survives the download and the source is not
+counted twice alongside its sync record. Keep plain local Excel uploads
+working; files without reporting-period metadata require user confirmation
+when mixed with a known sync period. Check keyboard selection, visible focus,
+Escape, focus restoration, empty/error states, and the existing glass
+accessibility fallbacks at desktop and narrow widths.
+
+Use `VIDEO_COLLECTION_DATA_DIR` for isolated synthetic end-to-end checks.
+Distinguish these checks from live Tampermonkey verification in reports;
+neither synthetic browser tests nor unit tests establish real-site success.

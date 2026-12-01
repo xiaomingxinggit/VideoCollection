@@ -1,0 +1,22 @@
+appId: com.videocollection.calculator
+productName: 视频条数计算
+directories:
+  output: release
+files:
+  - dist/**/*
+  - server/**/*
+  - desktop/main.mjs
+  - package.json
+asar: true
+npmRebuild: false
+win:
+  executableName: VideoCollection
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  script: desktop/portable.nsi
+  differentialPackage: false
+  packElevateHelper: false
+  artifactName: VideoCollection-${version}-win-${arch}.exe
