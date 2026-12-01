@@ -16,6 +16,18 @@ class FakeXhr {
   removeEventListener() {}
 }
 
+function fixedDate(now) {
+  return class extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [now]));
+    }
+
+    static now() {
+      return Date.parse(now);
+    }
+  };
+}
+
 function loadQianchuanModule() {
   const originMarker = "const origin = 'https://qianchuan.jinritemai.com';";
   const originIndex = userscriptSource.indexOf(originMarker);
@@ -60,7 +72,7 @@ function loadQianchuanModule() {
   return sandbox.__qianchuanTest;
 }
 
-function loadCompassModule({ pageWindow, document = { body: null, addEventListener() {} } } = {}) {
+function loadCompassModule({ pageWindow, document = { body: null, addEventListener() {} }, dateClass = Date } = {}) {
   const source = userscriptSource;
   const closing = source.lastIndexOf('\n})();');
   assert.notEqual(closing, -1, 'Compass IIFE closing marker must exist');
@@ -80,7 +92,7 @@ function loadCompassModule({ pageWindow, document = { body: null, addEventListen
   const sandbox = {
     AbortController,
     Blob,
-    Date,
+    Date: dateClass,
     Intl,
     Map,
     Object,
@@ -108,13 +120,13 @@ function loadCompassModule({ pageWindow, document = { body: null, addEventListen
   return sandbox.__compassTest;
 }
 
-function loadSharedUiModule() {
+function loadSharedUiModule(globals = {}) {
   const opening = userscriptSource.indexOf('const videoCollectionLiquidUi = (() => {');
   const closing = userscriptSource.indexOf('\n})();', opening);
   assert.notEqual(opening, -1, 'Shared UI IIFE opening marker must exist');
   assert.notEqual(closing, -1, 'Shared UI IIFE closing marker must exist');
   const source = userscriptSource.slice(opening, closing + '\n})();'.length);
-  const sandbox = { console };
+  const sandbox = { console, ...globals };
   vm.createContext(sandbox);
   vm.runInContext(`${source}\nglobalThis.__sharedUiTest = videoCollectionLiquidUi;`, sandbox, {
     filename: userscriptPath,
@@ -123,13 +135,11 @@ function loadSharedUiModule() {
 }
 
 function loadWorkbookModule() {
-  const enumOpening = userscriptSource.indexOf('const KAOMOJI_ENUM = Object.freeze([');
   const opening = userscriptSource.indexOf('const videoCollectionWorkbook = (() => {');
   const closing = userscriptSource.indexOf('\n})();', opening);
-  assert.notEqual(enumOpening, -1, 'KAOMOJI_ENUM opening marker must exist');
   assert.notEqual(opening, -1, 'Workbook IIFE opening marker must exist');
   assert.notEqual(closing, -1, 'Workbook IIFE closing marker must exist');
-  const source = userscriptSource.slice(enumOpening, closing + '\n})();'.length);
+  const source = userscriptSource.slice(opening, closing + '\n})();'.length);
   const store = new Map();
   const downloads = [];
   const listeners = new Map();
@@ -401,7 +411,7 @@ test('shared storage combines matching page snapshots into a workbook', () => {
   assert.equal(state.ready, true);
   assert.deepEqual(JSON.parse(JSON.stringify(state.items.map((item) => item.state))), ['done', 'done']);
   const result = workbook.module.buildWorkbook(state);
-  const sheetNames = ['千川素材', '千川分组汇总', '千川分类汇总', '自营视频', '自营视频分组汇总'];
+  const sheetNames = ['千川素材', '自营视频'];
   assert.deepEqual(result.SheetNames, sheetNames);
   assert.equal(result.Sheets['千川素材'].D2.v, 1234.56);
   assert.equal(result.Sheets['千川素材'].D2.t, 'n');
@@ -697,12 +707,78 @@ test('out-of-order values disable the early boundary and force a full scan', () 
 });
 
 test('month shortcut ends at yesterday and follows a recent page cutoff', () => {
-  const current = compass.currentMonthPeriod(new Date('2026-11-26T04:00:00Z'));
+  const datedCompass = loadCompassModule({ dateClass: fixedDate('2026-11-26T04:00:00Z') });
+  const current = datedCompass.currentMonthPeriod();
   assert.equal(current.startDate, '2026-11-01');
   assert.equal(current.endDate, '2026-11-25');
-  const recent = compass.recentPageMonthPeriod({ startDate: '2026-11-01', endDate: '2026-11-24' });
+  const recent = datedCompass.recentPageMonthPeriod({ startDate: '2026-11-01', endDate: '2026-11-24' });
   assert.equal(recent.startDate, '2026-11-01');
   assert.equal(recent.endDate, '2026-11-24');
+});
+
+test('previous month uses the complete calendar month in Shanghai across year and leap-day boundaries', () => {
+  const cases = [
+    ['2026-01-15T04:00:00Z', '2025-12-01', '2025-12-31'],
+    ['2024-03-15T04:00:00Z', '2024-02-01', '2024-02-29'],
+    ['2025-03-15T04:00:00Z', '2025-02-01', '2025-02-28'],
+    ['2026-03-31T15:59:59Z', '2026-02-01', '2026-02-28'],
+    ['2026-03-31T16:00:00Z', '2026-03-01', '2026-03-31'],
+    ['2025-12-31T16:00:00Z', '2025-12-01', '2025-12-31'],
+    ['2026-05-01T04:00:00Z', '2026-04-01', '2026-04-30'],
+  ];
+  for (const [now, startDate, endDate] of cases) {
+    const actual = sharedUi.previousMonthPeriod(new Date(now));
+    assert.deepEqual({ ...actual }, { startDate, endDate }, now);
+  }
+});
+
+test('previous-month shortcut applies manual dates and does nothing while collection is running', () => {
+  let component;
+  const applied = [];
+  const ui = loadSharedUiModule({
+    Date: fixedDate('2026-11-26T04:00:00Z'),
+    document: {
+      createElement: () => ({ attachShadow: () => ({ append() {} }) }),
+      body: { append() {} },
+    },
+    window: { addEventListener() {} },
+    ElementPlus: {},
+    Vue: {
+      createApp(options) {
+        component = options;
+        return { use() {}, mount: () => ({ sync() {} }) };
+      },
+    },
+  });
+  ui.mount({
+    hostId: 'test-previous-month',
+    applyDates: (...args) => applied.push(args),
+  });
+  let syncCount = 0;
+  const state = {
+    view: { running: false },
+    dateStart: '2026-11-01',
+    dateEnd: '2026-11-25',
+    activePreset: 'month',
+    sync() { syncCount += 1; },
+  };
+  component.methods.usePreviousMonth.call(state);
+  assert.equal(state.dateStart, '2026-10-01');
+  assert.equal(state.dateEnd, '2026-10-31');
+  assert.equal(state.activePreset, 'previousMonth');
+  assert.deepEqual(applied, [['2026-10-01', '2026-10-31', false]]);
+  assert.equal(syncCount, 1);
+
+  state.view.running = true;
+  state.dateStart = '2026-09-01';
+  state.dateEnd = '2026-09-30';
+  state.activePreset = '';
+  component.methods.usePreviousMonth.call(state);
+  assert.equal(state.dateStart, '2026-09-01');
+  assert.equal(state.dateEnd, '2026-09-30');
+  assert.equal(state.activePreset, '');
+  assert.equal(applied.length, 1);
+  assert.equal(syncCount, 1);
 });
 
 test('Compass CSV has only title and watch-count columns', () => {

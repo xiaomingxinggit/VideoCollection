@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.7.9
-// @description  采集千川素材与抖店自营视频，支持单页 CSV 与双页 Excel 汇总导出。
+// @version      1.7.11
+// @description  采集千川素材与抖店自营视频，支持单页与双页 Excel 原始明细导出。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 //
@@ -29,19 +29,6 @@
 // @grant        GM_removeValueChangeListener
 // @grant        unsafeWindow
 // ==/UserScript==
-
-// Global kaomoji enum reserved for creator classification and future metadata mapping.
-const KAOMOJI_ENUM = Object.freeze([
-  Object.freeze({ key: '++', label: '++ / ＋＋', pattern: /\+\+|＋＋/, meta: Object.freeze({}) }),
-  Object.freeze({ key: '^w^', label: '^w^', pattern: /\^w\^/i, meta: Object.freeze({}) }),
-  Object.freeze({ key: 'ww', label: 'ww', pattern: /ww(?=\s*#|$)/i, meta: Object.freeze({}) }),
-  Object.freeze({ key: '^^', label: '^^', pattern: /\^\^/, meta: Object.freeze({}) }),
-  Object.freeze({ key: "⸝⸝'ᜊ'⸝⸝", label: "⸝⸝'ᜊ'⸝⸝", pattern: /⸝⸝['’]?ᜊ['’]?⸝⸝/, meta: Object.freeze({}) }),
-  Object.freeze({ key: 'kk', label: 'kk', pattern: /kk(?=\s*#|$)/i, meta: Object.freeze({}) }),
-  Object.freeze({ key: '<3', label: '<3 / < 3', pattern: /<\s*3/, meta: Object.freeze({}) }),
-  Object.freeze({ key: '๑>ᴗO๑', label: '๑>ᴗO๑', pattern: /๑>ᴗO๑/i, meta: Object.freeze({}) }),
-  Object.freeze({ key: '⁃ ⩊ ⁃', label: '⁃ ⩊ ⁃', pattern: /⁃\s*⩊\s*⁃/, meta: Object.freeze({}) }),
-]);
 
 const videoCollectionWorkbook = (() => {
   'use strict';
@@ -227,140 +214,6 @@ const videoCollectionWorkbook = (() => {
     }
   }
 
-  function matchKaomojiGroup(title) {
-    const head = String(title || '').split('#')[0].trim();
-    for (const item of KAOMOJI_ENUM) {
-      if (item.pattern.test(head)) return item.label;
-    }
-    return '未归类';
-  }
-
-  function groupByKaomoji(rows, createBucket, accumulate, sortFn) {
-    const buckets = new Map();
-    for (const item of KAOMOJI_ENUM) {
-      buckets.set(item.label, createBucket(item.label));
-    }
-    const fallback = createBucket('未归类');
-    for (const row of rows) {
-      const target = buckets.get(matchKaomojiGroup(row.title)) ?? fallback;
-      accumulate(target, row);
-    }
-    return [...[...buckets.values()].sort(sortFn), fallback];
-  }
-
-  function buildQianchuanGroupRows(rows) {
-    const ordered = groupByKaomoji(
-      rows,
-      (label) => ({ label, totalCount: 0, spendCents: 0, impressions: 0, liveCount: 0, productCount: 0 }),
-      (target, row) => {
-        target.totalCount += 1;
-        target.spendCents += Math.round((Number(row.spendYuan) || 0) * 100);
-        target.impressions += Number(row.impressions) || 0;
-        if (row.promotionType === '推直播间') target.liveCount += 1;
-        else if (row.promotionType === '推商品') target.productCount += 1;
-      },
-      (a, b) => b.spendCents - a.spendCents || b.impressions - a.impressions,
-    );
-
-    const totals = ordered.reduce((acc, item) => ({
-      totalCount: acc.totalCount + item.totalCount,
-      spendCents: acc.spendCents + item.spendCents,
-      impressions: acc.impressions + item.impressions,
-      liveCount: acc.liveCount + item.liveCount,
-      productCount: acc.productCount + item.productCount,
-    }), { totalCount: 0, spendCents: 0, impressions: 0, liveCount: 0, productCount: 0 });
-
-    return [
-      ['颜文字记号', '素材合计（条）', '消耗（元）', '展现（次）', '推直播间（条）', '推商品（条）'],
-      ...ordered.map((item) => [
-        item.label,
-        item.totalCount,
-        Number((item.spendCents / 100).toFixed(2)),
-        item.impressions,
-        item.liveCount,
-        item.productCount,
-      ]),
-      [
-        '合计',
-        totals.totalCount,
-        Number((totals.spendCents / 100).toFixed(2)),
-        totals.impressions,
-        totals.liveCount,
-        totals.productCount,
-      ],
-    ];
-  }
-
-  function buildQianchuanClassification(rows) {
-    const spendBands = [
-      [1000, '消耗 1000-2000 元'],
-      [2000, '消耗 2000-5000 元'],
-      [5000, '消耗 5000 元-1 万元'],
-      [10000, '消耗 1-2 万元'],
-      [20000, '消耗 2-5 万元'],
-      [50000, '消耗 5 万元及以上'],
-    ];
-    const impressionBands = [
-      [20000, '展现 2-3.5 万次'],
-      [35000, '展现 3.5-10 万次'],
-      [100000, '展现 10-50 万次'],
-      [500000, '展现 50-100 万次'],
-      [1000000, '展现 100-300 万次'],
-      [3000000, '展现 300 万次及以上'],
-    ];
-    const ordered = groupByKaomoji(
-      rows,
-      (label) => ({
-        label,
-        totalCount: 0,
-        spendCounts: Array(spendBands.length).fill(0),
-        impressionCounts: Array(impressionBands.length).fill(0),
-      }),
-      (target, row) => {
-        if (row.promotionType !== '推直播间' && row.promotionType !== '推商品') return;
-        const spendBand = spendBands.findLastIndex(([min]) => row.spendYuan >= min);
-        const impressionBand = impressionBands.findLastIndex(([min]) => row.impressions >= min);
-        if (spendBand >= 0) target.spendCounts[spendBand] += 1;
-        if (impressionBand >= 0) target.impressionCounts[impressionBand] += 1;
-        target.totalCount += 1;
-      },
-      (a, b) => b.totalCount - a.totalCount,
-    );
-    const bands = [...spendBands, ...impressionBands];
-    const tableRows = [['颜文字记号', '指标区间', '条数']];
-    const merges = [];
-    for (const item of ordered) {
-      const firstRow = tableRows.length;
-      const counts = [...item.spendCounts, ...item.impressionCounts];
-      tableRows.push(...bands.map(([, label], index) => [index === 0 ? item.label : null, label, counts[index]]));
-      merges.push({ s: { r: firstRow, c: 0 }, e: { r: tableRows.length - 1, c: 0 } });
-    }
-    return { tableRows, merges };
-  }
-
-  function buildCompassGroupRows(rows) {
-    const ordered = groupByKaomoji(
-      rows,
-      (label) => ({ label, totalCount: 0, watchCount: 0 }),
-      (target, row) => {
-        target.totalCount += 1;
-        target.watchCount += Number(row.watchCount) || 0;
-      },
-      (a, b) => b.watchCount - a.watchCount || b.totalCount - a.totalCount,
-    );
-
-    const totals = ordered.reduce((acc, item) => ({
-      totalCount: acc.totalCount + item.totalCount,
-      watchCount: acc.watchCount + item.watchCount,
-    }), { totalCount: 0, watchCount: 0 });
-
-    return [
-      ['颜文字记号', '视频合计（条）', '观看次数合计'],
-      ...ordered.map((item) => [item.label, item.totalCount, item.watchCount]),
-      ['合计', totals.totalCount, totals.watchCount],
-    ];
-  }
-
   function appendQianchuanSheets(workbook, rows) {
     const qianchuanRows = [
       ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
@@ -380,26 +233,6 @@ const videoCollectionWorkbook = (() => {
     setNumberFormat(qianchuanSheet, 3, rows.length, '#,##0.00');
     setNumberFormat(qianchuanSheet, 4, rows.length, '#,##0');
     XLSX.utils.book_append_sheet(workbook, qianchuanSheet, '千川素材');
-
-    const groupRows = buildQianchuanGroupRows(rows);
-    const groupSheet = XLSX.utils.aoa_to_sheet(groupRows);
-    groupSheet['!cols'] = [
-      { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
-    ];
-    groupSheet['!autofilter'] = { ref: groupSheet['!ref'] || 'A1:F1' };
-    setNumberFormat(groupSheet, 1, groupRows.length - 1, '#,##0');
-    setNumberFormat(groupSheet, 2, groupRows.length - 1, '#,##0.00');
-    setNumberFormat(groupSheet, 3, groupRows.length - 1, '#,##0');
-    setNumberFormat(groupSheet, 4, groupRows.length - 1, '#,##0');
-    setNumberFormat(groupSheet, 5, groupRows.length - 1, '#,##0');
-    XLSX.utils.book_append_sheet(workbook, groupSheet, '千川分组汇总');
-
-    const { tableRows, merges } = buildQianchuanClassification(rows);
-    const classificationSheet = XLSX.utils.aoa_to_sheet(tableRows);
-    classificationSheet['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 10 }];
-    classificationSheet['!merges'] = merges;
-    setNumberFormat(classificationSheet, 2, tableRows.length - 1, '#,##0');
-    XLSX.utils.book_append_sheet(workbook, classificationSheet, '千川分类汇总');
   }
 
   function appendCompassSheets(workbook, rows) {
@@ -412,14 +245,6 @@ const videoCollectionWorkbook = (() => {
     compassSheet['!autofilter'] = { ref: compassSheet['!ref'] || 'A1:B1' };
     setNumberFormat(compassSheet, 1, rows.length, '#,##0');
     XLSX.utils.book_append_sheet(workbook, compassSheet, '自营视频');
-
-    const groupRows = buildCompassGroupRows(rows);
-    const groupSheet = XLSX.utils.aoa_to_sheet(groupRows);
-    groupSheet['!cols'] = [{ wch: 18 }, { wch: 16 }, { wch: 18 }];
-    groupSheet['!autofilter'] = { ref: groupSheet['!ref'] || 'A1:C1' };
-    setNumberFormat(groupSheet, 1, groupRows.length - 1, '#,##0');
-    setNumberFormat(groupSheet, 2, groupRows.length - 1, '#,##0');
-    XLSX.utils.book_append_sheet(workbook, groupSheet, '自营视频分组汇总');
   }
 
   function createSingleWorkbook(appendSheets, rows) {
@@ -498,9 +323,8 @@ const videoCollectionWorkbook = (() => {
   }
 
   return {
-    begin, buildCompassGroupRows, buildCompassWorkbook, buildQianchuanGroupRows,
-    buildQianchuanWorkbook, buildWorkbook, downloadCombined, downloadCompass,
-    downloadQianchuan, invalidate, matchKaomojiGroup, read, save, storageKeys,
+    begin, buildCompassWorkbook, buildQianchuanWorkbook, buildWorkbook,
+    downloadCombined, downloadCompass, downloadQianchuan, invalidate, read, save, storageKeys,
     subscribe, summary, unsubscribe,
   };
 })();
@@ -907,11 +731,18 @@ const videoCollectionLiquidUi = (() => {
 
     .vc-preset-pills {
       display: flex;
+      flex-wrap: wrap;
+      margin-left: auto;
       gap: 5px;
     }
 
+    .vc-date-card-head { flex-wrap: wrap; }
+    .vc-date-card-head .vc-card-title { white-space: nowrap; }
+
     .vc-preset-pill {
+      min-height: 24px;
       padding: 4px 11px;
+      white-space: nowrap;
       color: var(--vc-muted);
       background: var(--vc-control);
       border: 1px solid transparent;
@@ -1353,13 +1184,14 @@ const videoCollectionLiquidUi = (() => {
             </div>
 
             <section class="vc-card">
-              <div class="vc-card-head">
+              <div class="vc-card-head vc-date-card-head">
                 <span class="vc-card-title">{{ view.periodLabel }}范围</span>
                 <div class="vc-preset-pills">
                   <button
                     type="button"
                     class="vc-preset-pill"
                     :class="{ active: activePreset === '7d' }"
+                    :aria-pressed="activePreset === '7d'"
                     :disabled="view.running"
                     @click="useRecentDays(7)"
                   >近7天</button>
@@ -1367,9 +1199,18 @@ const videoCollectionLiquidUi = (() => {
                     type="button"
                     class="vc-preset-pill"
                     :class="{ active: activePreset === 'month' }"
+                    :aria-pressed="activePreset === 'month'"
                     :disabled="view.running"
                     @click="useMonth"
                   >本月</button>
+                  <button
+                    type="button"
+                    class="vc-preset-pill"
+                    :class="{ active: activePreset === 'previousMonth' }"
+                    :aria-pressed="activePreset === 'previousMonth'"
+                    :disabled="view.running"
+                    @click="usePreviousMonth"
+                  >上月</button>
                 </div>
               </div>
               <div class="vc-date-range">
@@ -1604,6 +1445,15 @@ const videoCollectionLiquidUi = (() => {
     }
 
     return { x: Math.round(x), y: Math.round(y) };
+  }
+
+  function previousMonthPeriod(now = new Date()) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
+    }).formatToParts(now);
+    const date = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    const endDate = new Date(Date.UTC(Number(date.year), Number(date.month) - 1, 0)).toISOString().slice(0, 10);
+    return { startDate: `${endDate.slice(0, 7)}-01`, endDate };
   }
 
   function mount(options) {
@@ -1846,6 +1696,15 @@ const videoCollectionLiquidUi = (() => {
           options.applyDates(this.dateStart, this.dateEnd, true);
           this.sync();
         },
+        usePreviousMonth() {
+          if (this.view.running) return;
+          const period = previousMonthPeriod();
+          this.dateStart = period.startDate;
+          this.dateEnd = period.endDate;
+          this.activePreset = 'previousMonth';
+          options.applyDates(this.dateStart, this.dateEnd, false);
+          this.sync();
+        },
         startRun() {
           options.start();
         },
@@ -1894,7 +1753,7 @@ const videoCollectionLiquidUi = (() => {
     return { open: () => vm.openPanel(), refresh };
   }
 
-  return { fitFloatingPosition, mount };
+  return { fitFloatingPosition, previousMonthPeriod, mount };
 })();
 
 (() => {
