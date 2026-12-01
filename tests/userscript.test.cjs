@@ -28,7 +28,7 @@ function fixedDate(now) {
   };
 }
 
-function loadQianchuanModule() {
+function loadQianchuanModule(globals = {}) {
   const originMarker = "const origin = 'https://qianchuan.jinritemai.com';";
   const originIndex = userscriptSource.indexOf(originMarker);
   const opening = userscriptSource.lastIndexOf('(() => {', originIndex);
@@ -36,9 +36,11 @@ function loadQianchuanModule() {
   assert.notEqual(opening, -1, 'Qianchuan IIFE opening marker must exist');
   assert.notEqual(closing, -1, 'Qianchuan IIFE closing marker must exist');
   const exports = `
-    globalThis.__qianchuanTest = { csvText, summarize, workbookSnapshot };
+    globalThis.__qianchuanTest = { csvText, currentShop, panelView, planBatch, summarize, workbookSnapshot };
   `;
-  const source = `${userscriptSource.slice(opening, closing)}\n${exports}${userscriptSource.slice(closing, closing + '\n})();'.length)}`;
+  const sharedOpening = userscriptSource.indexOf('const videoCollectionWorkbook = (() => {');
+  const sharedClosing = userscriptSource.indexOf('\n})();', sharedOpening) + '\n})();'.length;
+  const source = `${userscriptSource.slice(sharedOpening, sharedClosing)}\n${userscriptSource.slice(opening, closing)}\n${exports}${userscriptSource.slice(closing, closing + '\n})();'.length)}`;
   const sandbox = {
     AbortController,
     Blob,
@@ -64,15 +66,16 @@ function loadQianchuanModule() {
       search: '?aavid=advertiser-a',
     },
     setTimeout,
+    XMLHttpRequest: class extends FakeXhr {},
+    ...globals,
   };
   sandbox.window = sandbox;
-  sandbox.XMLHttpRequest = FakeXhr;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: userscriptPath });
-  return sandbox.__qianchuanTest;
+  return { ...sandbox.__qianchuanTest, page: sandbox };
 }
 
-function loadCompassModule({ pageWindow, document = { body: null, addEventListener() {} }, dateClass = Date } = {}) {
+function loadCompassModule({ pageWindow, document = { body: null, addEventListener() {} }, dateClass = Date, globals = {} } = {}) {
   const source = userscriptSource;
   const closing = source.lastIndexOf('\n})();');
   assert.notEqual(closing, -1, 'Compass IIFE closing marker must exist');
@@ -81,11 +84,18 @@ function loadCompassModule({ pageWindow, document = { body: null, addEventListen
       addPage,
       csvText,
       currentMonthPeriod,
+      currentShop,
       capturedTemplate: () => template,
+      capturedBatch: () => batch,
+      setBatch: (value) => { batch = value; },
+      panelView,
+      planBatch,
       readPage,
       recentPageMonthPeriod,
       replayUrl,
       rowData,
+      startCollection,
+      workbookSnapshot,
     };
   `;
   const instrumented = `${source.slice(0, closing)}\n${exports}${source.slice(closing)}`;
@@ -112,6 +122,7 @@ function loadCompassModule({ pageWindow, document = { body: null, addEventListen
     },
     setTimeout,
     unsafeWindow: pageWindow,
+    ...globals,
   };
   sandbox.window = sandbox;
   sandbox.XMLHttpRequest = class extends FakeXhr {};
@@ -134,7 +145,7 @@ function loadSharedUiModule(globals = {}) {
   return sandbox.__sharedUiTest;
 }
 
-function loadWorkbookModule() {
+function loadWorkbookModule({ dateClass = fixedDate('2026-12-02T06:30:05Z') } = {}) {
   const opening = userscriptSource.indexOf('const videoCollectionWorkbook = (() => {');
   const closing = userscriptSource.indexOf('\n})();', opening);
   assert.notEqual(opening, -1, 'Workbook IIFE opening marker must exist');
@@ -168,7 +179,7 @@ function loadWorkbookModule() {
     },
   };
   const sandbox = {
-    Date,
+    Date: dateClass,
     Intl,
     XLSX,
     GM_getValue: (key, fallback) => store.has(key) ? store.get(key) : fallback,
@@ -236,8 +247,7 @@ test('userscript pins Vue, Element Plus, and SheetJS with SUN and Dark themes', 
   assert.ok(vueIndex < vueBridgeIndex && vueBridgeIndex < elementIndex && elementIndex < elementBridgeIndex);
   assert.match(userscriptSource, /Vue\.createApp/);
   assert.match(userscriptSource, /<el-segmented/);
-  assert.match(userscriptSource, /<table class="vc-result-table"/);
-  assert.match(userscriptSource, /scope="col"/);
+  assert.doesNotMatch(userscriptSource, /vc-result-table|vc-table-scroll/);
   assert.match(userscriptSource, /startButton && !startButton\.disabled/);
   assert.match(userscriptSource, /GM_getValue\(themeKey, 'sun'\)/);
   assert.match(userscriptSource, /\{ label: '☀️ 浅色', value: 'sun' \}/);
@@ -420,7 +430,7 @@ test('shared storage combines matching page snapshots into a workbook', () => {
   assert.equal(result.Sheets['自营视频'].B2.t, 'n');
 
   const filename = workbook.module.downloadCombined();
-  assert.equal(filename, 'video-collection-summary-2026-11-01_2026-11-25.xlsx');
+  assert.equal(filename, '店铺未识别-抖店+千川-2026-12-02_14-30-05.xlsx');
   assert.equal(workbook.downloads.length, 1);
   assert.deepEqual(workbook.downloads[0].workbook.SheetNames, sheetNames);
   assert.deepEqual(JSON.parse(JSON.stringify(workbook.downloads[0].options)), { compression: true });
@@ -543,9 +553,10 @@ test('shared snapshot listeners refresh both page states and are removable', () 
   const isolated = loadWorkbookModule();
   let calls = 0;
   const ids = isolated.module.subscribe(() => { calls++; });
-  assert.equal(ids.length, 2);
+  assert.equal(ids.length, 3);
+  assert.ok([...isolated.listeners.values()].some((listener) => listener.key === isolated.module.shopStorageKey));
   for (const listener of isolated.listeners.values()) listener.callback();
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   isolated.module.unsubscribe(ids);
   assert.equal(isolated.listeners.size, 0);
 });
@@ -625,6 +636,7 @@ function queryCompassList(Xhr, endpoint = 'video_list') {
   xhr.setRequestHeader('X-Example', 'unchanged');
   xhr.setRequestHeader('Cookie', 'ignored');
   xhr.send();
+  return xhr;
 }
 
 test('Compass captures only the real page XHR video list', () => {
@@ -794,94 +806,395 @@ test('Compass CSV has only title and watch-count columns', () => {
   assert.ok(lines.every((line) => (line.match(/","/g) ?? []).length === 1));
 });
 
-test('Qianchuan kaomoji grouping accumulates live and product spend and impressions', () => {
-  const rows = [
-    { promotionType: '推直播间', title: '测试标题一 ww #标签', spendYuan: 100.5, impressions: 25000 },
-    { promotionType: '推商品', title: '测试标题二 ww #其他', spendYuan: 200.25, impressions: 30000 },
-    { promotionType: '推商品', title: '普通无记号标题 #标签', spendYuan: 50, impressions: 10000 },
+test('single-page Excel downloads preserve only the original detail rows', () => {
+  const isolated = loadWorkbookModule();
+  const period = { startDate: '2026-11-01', endDate: '2026-11-25' };
+  const qianchuanRows = [
+    { promotionType: '推直播间', materialId: '1234567890123456789', title: '=原始标题 ww #标签', spendYuan: 100.5, impressions: 25000 },
+    { promotionType: '推商品', materialId: '1234567890123456789', title: '=原始标题 ww #标签', spendYuan: 200.25, impressions: 30000 },
+    { promotionType: '推商品', materialId: 'm2', title: '普通无记号标题', spendYuan: 50, impressions: 10000 },
   ];
-  const grouped = JSON.parse(JSON.stringify(workbook.module.buildQianchuanGroupRows(rows)));
-  assert.deepEqual(grouped[0], [
-    '颜文字记号', '素材合计（条）', '消耗（元）', '展现（次）', '推直播间（条）', '推商品（条）',
+  assert.equal(
+    isolated.module.downloadQianchuan({ ...period, rows: qianchuanRows }),
+    '店铺未识别-千川-2026-12-02_14-30-05.xlsx',
+  );
+  const qianchuanWorkbook = isolated.downloads[0].workbook;
+  assert.deepEqual(qianchuanWorkbook.SheetNames, ['千川素材']);
+  const materials = qianchuanWorkbook.Sheets['千川素材'];
+  assert.deepEqual(JSON.parse(JSON.stringify(materials.__rows)), [
+    ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
+    ...qianchuanRows.map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions]),
   ]);
-  const wwRow = grouped.find((r) => r[0] === 'ww');
-  assert.deepEqual(wwRow, ['ww', 2, 300.75, 55000, 1, 1]);
-  const otherRow = grouped.find((r) => r[0] === '未归类');
-  assert.deepEqual(otherRow, ['未归类', 1, 50, 10000, 0, 1]);
-  const totalRow = grouped[grouped.length - 1];
-  assert.deepEqual(totalRow, ['合计', 3, 350.75, 65000, 1, 2]);
-
-  const singleWorkbook = workbook.module.buildQianchuanWorkbook({
-    startDate: '2026-11-01',
-    endDate: '2026-11-25',
-    rows,
-  });
-  assert.deepEqual(singleWorkbook.SheetNames, ['千川素材', '千川分组汇总', '千川分类汇总']);
+  assert.equal(materials.B2.t, 's');
+  assert.equal(materials.C2.t, 's');
+  assert.equal(materials.C2.f, undefined);
+  assert.equal(materials.D2.z, '#,##0.00');
+  assert.equal(materials.E2.z, '#,##0');
 
   const compassRows = [
-    { title: '自营视频一 ww #标签', watchCount: 30001 },
-    { title: '自营视频二 ww #其他', watchCount: 40000 },
+    { title: '=自营视频 ww #标签', watchCount: 30001 },
     { title: '普通无记号视频', watchCount: 25000 },
   ];
-  const compassGrouped = JSON.parse(JSON.stringify(workbook.module.buildCompassGroupRows(compassRows)));
-  assert.deepEqual(compassGrouped[0], ['颜文字记号', '视频合计（条）', '观看次数合计']);
-  assert.deepEqual(compassGrouped.find((r) => r[0] === 'ww'), ['ww', 2, 70001]);
-  assert.deepEqual(compassGrouped.find((r) => r[0] === '未归类'), ['未归类', 1, 25000]);
-  assert.deepEqual(compassGrouped[compassGrouped.length - 1], ['合计', 3, 95001]);
-
-  const compassWorkbook = workbook.module.buildCompassWorkbook({
-    startDate: '2026-11-01',
-    endDate: '2026-11-25',
-    rows: compassRows,
-  });
-  assert.deepEqual(compassWorkbook.SheetNames, ['自营视频', '自营视频分组汇总']);
+  assert.equal(
+    isolated.module.downloadCompass({ ...period, rows: compassRows }),
+    '店铺未识别-抖店-2026-12-02_14-30-05.xlsx',
+  );
+  const compassWorkbook = isolated.downloads[1].workbook;
+  assert.deepEqual(compassWorkbook.SheetNames, ['自营视频']);
+  const videos = compassWorkbook.Sheets['自营视频'];
+  assert.deepEqual(JSON.parse(JSON.stringify(videos.__rows)), [
+    ['标题', '观看次数'],
+    ...compassRows.map((row) => [row.title, row.watchCount]),
+  ]);
+  assert.equal(videos.A2.t, 's');
+  assert.equal(videos.A2.f, undefined);
+  assert.equal(videos.B2.z, '#,##0');
 });
 
-test('Qianchuan classification counts each metric by creator across both promotion types', () => {
-  const rows = [
-    ['推直播间', 'shared', '标题 ww #标签', 1000, 35000],
-    ['推商品', 'shared', '标题 ww #标签', 2000, 20000],
-    ['推直播间', 'live-1', 'ww', 5000, 100000],
-    ['推商品', 'product-1', 'ww', 10000, 500000],
-    ['推直播间', 'live-2', 'ww', 20000, 1000000],
-    ['推商品', 'product-2', 'ww', 50000, 3000000],
-    ['推直播间', 'live-3', 'ww', 1999.99, 99999],
-    ['推直播间', 'live-4', 'ww', 999.99, 34999],
-    ['推商品', 'product-3', 'ww', 1000, 19999],
-    ['推商品', 'product-4', 'kk', 50000, 3000000],
-    ['推商品', 'untagged', '普通标题', 2000, 35000],
-    ['其他', 'other', 'ww', 50000, 3000000],
-  ].map(([promotionType, materialId, title, spendYuan, impressions]) => ({
-    promotionType, materialId, title, spendYuan, impressions,
-  }));
+test('empty Excel exports retain detail headers without summary sheets', () => {
+  const qianchuanWorkbook = workbook.module.buildQianchuanWorkbook({ rows: [] });
+  assert.deepEqual(qianchuanWorkbook.SheetNames, ['千川素材']);
+  assert.deepEqual(JSON.parse(JSON.stringify(qianchuanWorkbook.Sheets['千川素材'].__rows)), [
+    ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
+  ]);
+  const compassWorkbook = workbook.module.buildCompassWorkbook({ rows: [] });
+  assert.deepEqual(compassWorkbook.SheetNames, ['自营视频']);
+  assert.deepEqual(JSON.parse(JSON.stringify(compassWorkbook.Sheets['自营视频'].__rows)), [
+    ['标题', '观看次数'],
+  ]);
+});
 
-  const result = workbook.module.buildQianchuanWorkbook({ rows });
-  const sheet = result.Sheets['千川分类汇总'];
-  const [header, ...bandRows] = JSON.parse(JSON.stringify(sheet.__rows));
-  assert.deepEqual(header, ['颜文字记号', '指标区间', '条数']);
-  const bands = [
-    '消耗 1000-2000 元', '消耗 2000-5000 元', '消耗 5000 元-1 万元',
-    '消耗 1-2 万元', '消耗 2-5 万元', '消耗 5 万元及以上',
-    '展现 2-3.5 万次', '展现 3.5-10 万次', '展现 10-50 万次',
-    '展现 50-100 万次', '展现 100-300 万次', '展现 300 万次及以上',
+function storageGlobals(store) {
+  return {
+    GM_getValue: (key, fallback) => store.has(key) ? store.get(key) : fallback,
+    GM_setValue: (key, value) => store.set(key, value),
+    GM_deleteValue: (key) => store.delete(key),
+  };
+}
+
+function emptySnapshot(shop) {
+  return { scope: 'test-scope', shop, startDate: '2026-11-01', endDate: '2026-11-25', scanned: 0, rows: [] };
+}
+
+test('verified same-shop snapshots name each Excel export and the combined workbook', () => {
+  const isolated = loadWorkbookModule();
+  const shop = isolated.module.rememberShop('shop-a', '测试旗舰店');
+  const snapshot = emptySnapshot(shop);
+  assert.equal(isolated.module.save('qianchuan', snapshot), true);
+  assert.equal(isolated.module.save('compass', snapshot), true);
+  assert.equal(isolated.module.summary().ready, true);
+  assert.equal(isolated.module.summary().shop.name, '测试旗舰店');
+  assert.equal(isolated.module.downloadQianchuan(snapshot), '测试旗舰店-千川-2026-12-02_14-30-05.xlsx');
+  assert.equal(isolated.module.downloadCompass(snapshot), '测试旗舰店-抖店-2026-12-02_14-30-05.xlsx');
+  assert.equal(isolated.module.downloadCombined(), '测试旗舰店-抖店+千川-2026-12-02_14-30-05.xlsx');
+});
+
+test('different shop identities block combined exports even when names and dates match', () => {
+  const isolated = loadWorkbookModule();
+  isolated.module.save('qianchuan', emptySnapshot(isolated.module.rememberShop('shop-a', '同名店铺')));
+  isolated.module.save('compass', emptySnapshot(isolated.module.rememberShop('shop-b', '同名店铺')));
+  assert.equal(isolated.module.summary().ready, false);
+  assert.match(isolated.module.summary().message, /店铺不同/);
+  assert.throws(() => isolated.module.downloadCombined(), /店铺不同/);
+  assert.equal(isolated.downloads.length, 0);
+});
+
+test('unknown shop identities never inherit the other page name', () => {
+  const isolated = loadWorkbookModule();
+  const known = isolated.module.rememberShop('shop-a', '已知店铺');
+  isolated.module.save('qianchuan', emptySnapshot(known));
+  isolated.module.save('compass', emptySnapshot(null));
+  assert.equal(isolated.module.summary().ready, true);
+  assert.equal(isolated.module.summary().shop, null);
+  assert.match(isolated.module.summary().message, /确认属于同一店铺/);
+  assert.equal(isolated.module.downloadCombined(), '店铺未识别-抖店+千川-2026-12-02_14-30-05.xlsx');
+  assert.equal(isolated.module.downloadCompass(emptySnapshot(null)), '店铺未识别-抖店-2026-12-02_14-30-05.xlsx');
+});
+
+test('shop lookup resolves names learned later without persisting raw IDs or credentials', () => {
+  const isolated = loadWorkbookModule();
+  const rawId = '123456789012345678901234567890';
+  const identity = isolated.module.shopIdentity(rawId);
+  assert.equal(identity.name, '');
+  assert.equal(isolated.module.save('compass', {
+    ...emptySnapshot({ ...identity, id: rawId, token: 'fake-secret', signedUrl: 'https://example.test/?a_bogus=fake-signature' }),
+    headers: { cookie: 'fake-cookie' },
+  }), true);
+  isolated.module.rememberShop(rawId, '后来识别的店铺');
+  assert.equal(isolated.module.resolveShop(identity).name, '后来识别的店铺');
+  assert.equal(isolated.module.resolveShop(isolated.module.read('compass').shop).name, '后来识别的店铺');
+  assert.equal(isolated.module.shopIdentity('another-shop').name, '');
+  assert.deepEqual(Object.keys(isolated.module.read('compass').shop).sort(), ['key', 'name']);
+  const saved = [...isolated.store.values()].join('\n');
+  assert.ok(!saved.includes(rawId));
+  assert.doesNotMatch(saved, /fake-secret|fake-cookie|fake-signature|token|signedUrl|headers/);
+  assert.equal(isolated.module.downloadCompass(isolated.module.read('compass')), '后来识别的店铺-抖店-2026-12-02_14-30-05.xlsx');
+});
+
+test('Excel filenames sanitize reserved characters and limit shop names by Unicode code point', () => {
+  const isolated = loadWorkbookModule();
+  const shop = isolated.module.rememberShop('shop-a', '店<>:"/\\|?*\u0000\u001f\u007f尾. ');
+  assert.equal(isolated.module.downloadCompass(emptySnapshot(shop)), `店${'_'.repeat(12)}尾-抖店-2026-12-02_14-30-05.xlsx`);
+  const longShop = isolated.module.rememberShop('shop-b', '😀'.repeat(81));
+  assert.equal(isolated.module.downloadQianchuan(emptySnapshot(longShop)), `${'😀'.repeat(80)}-千川-2026-12-02_14-30-05.xlsx`);
+});
+
+test('Excel filenames use Beijing dates across UTC day and year boundaries with midnight as 00', () => {
+  const cases = [
+    ['2026-12-02T15:59:59Z', '2026-12-02_23-59-59'],
+    ['2026-12-02T16:00:00Z', '2026-12-03_00-00-00'],
+    ['2026-12-31T16:00:00Z', '2027-01-01_00-00-00'],
   ];
-  const countsByPerson = new Map();
-  const expectedMerges = [];
-  for (let start = 0; start < bandRows.length; start += bands.length) {
-    const end = start + bands.length;
-    const group = bandRows.slice(start, end);
-    const [person] = group[0];
-    assert.deepEqual(group.map(([label]) => label), [person, ...Array(bands.length - 1).fill(null)]);
-    assert.deepEqual(group.map(([, band]) => band), bands);
-    countsByPerson.set(person, group.map(([, , count]) => count));
-    expectedMerges.push({ s: { r: start + 1, c: 0 }, e: { r: end, c: 0 } });
+  for (const [now, timestamp] of cases) {
+    const isolated = loadWorkbookModule({ dateClass: fixedDate(now) });
+    const shop = isolated.module.rememberShop('shop-a', '测试店铺');
+    assert.equal(isolated.module.downloadCompass(emptySnapshot(shop)), `测试店铺-抖店-${timestamp}.xlsx`);
   }
-  assert.deepEqual(JSON.parse(JSON.stringify(sheet['!merges'])), expectedMerges);
-  const people = [...countsByPerson.keys()];
-  assert.deepEqual(people.slice(0, 2), ['ww', 'kk']);
-  assert.equal(people.at(-1), '未归类');
-  assert.deepEqual(countsByPerson.get('ww'), [3, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1]);
-  assert.deepEqual(countsByPerson.get('kk'), [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]);
-  assert.deepEqual(countsByPerson.get('^^'), Array(12).fill(0));
-  assert.deepEqual(countsByPerson.get('未归类'), [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+});
+
+test('each Excel download uses the current click time instead of the collection period or saved timestamp', () => {
+  let now = '2026-12-02T06:30:05Z';
+  const dateClass = class extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [now]));
+    }
+
+    static now() {
+      return Date.parse(now);
+    }
+  };
+  const isolated = loadWorkbookModule({ dateClass });
+  const snapshot = {
+    ...emptySnapshot(isolated.module.rememberShop('shop-a', '测试店铺')),
+    startDate: '2024-01-01', endDate: '2024-01-31', collectedAt: '2024-02-01T00:00:00Z',
+  };
+  for (const source of ['qianchuan', 'compass']) {
+    isolated.module.save(source, snapshot);
+    const saved = isolated.module.read(source);
+    saved.collectedAt = snapshot.collectedAt;
+    isolated.store.set(isolated.module.storageKeys[source], JSON.stringify(saved));
+  }
+  for (const [method, source] of [
+    ['downloadQianchuan', '千川'], ['downloadCompass', '抖店'], ['downloadCombined', '抖店+千川'],
+  ]) {
+    now = '2026-12-02T06:30:05Z';
+    assert.equal(isolated.module[method](snapshot), `测试店铺-${source}-2026-12-02_14-30-05.xlsx`);
+    now = '2026-12-02T06:30:06Z';
+    assert.equal(isolated.module[method](snapshot), `测试店铺-${source}-2026-12-02_14-30-06.xlsx`);
+    assert.equal(isolated.downloads.at(-1).filename, `测试店铺-${source}-2026-12-02_14-30-06.xlsx`);
+  }
+});
+
+function shopInfoResponse(account = 'advertiser-a', id = 'shop-a', name = '测试旗舰店') {
+  return { status_code: 0, data: { accountInfo: { advId: account, advName: '广告账户名称' }, shopInfo: { shopId: id, shopName: name } } };
+}
+
+function fetchResponse(json, status = 200) {
+  return { status, clone: () => ({ json: async () => json }) };
+}
+
+class ShopInfoXhr extends EventTarget {
+  status = 200;
+  responseType = 'json';
+  response = null;
+
+  open() {}
+  setRequestHeader() {}
+  send() { this.dispatchEvent(new Event('loadend')); }
+}
+
+test('Qianchuan fetch captures only successful shop information for the current account', async () => {
+  const store = new Map();
+  let result;
+  const collector = loadQianchuanModule({ ...storageGlobals(store), fetch: async () => result });
+  const url = 'https://qianchuan.jinritemai.com/ad/api/v1/account/user/info?aavid=advertiser-a';
+  const cases = [
+    { url: url.replace('advertiser-a', 'advertiser-b'), json: shopInfoResponse('advertiser-b') },
+    { url, json: shopInfoResponse('advertiser-b') },
+    { url, json: { ...shopInfoResponse(), status_code: 1 } },
+    { url, json: shopInfoResponse(), status: 403 },
+    { url, json: shopInfoResponse(), init: { method: 'POST' } },
+    { url: url.replace('qianchuan.jinritemai.com', 'example.test'), json: shopInfoResponse() },
+  ];
+  for (const item of cases) {
+    result = fetchResponse(item.json, item.status);
+    await collector.page.fetch(item.url, item.init);
+    await new Promise(setImmediate);
+    assert.equal(collector.currentShop(), null);
+    assert.equal(store.size, 0);
+  }
+  result = fetchResponse(shopInfoResponse());
+  await collector.page.fetch(new Request(url));
+  await new Promise(setImmediate);
+  assert.equal(collector.currentShop().name, '测试旗舰店');
+  assert.equal(collector.panelView().shopName, '测试旗舰店');
+  assert.doesNotMatch([...store.values()].join('\n'), /advertiser-a|shop-a|广告账户名称/);
+});
+
+test('Qianchuan XHR captures shop names and keeps exports bound to the collected shop', () => {
+  const collector = loadQianchuanModule({ XMLHttpRequest: class extends ShopInfoXhr {} });
+  const query = (response, account = 'advertiser-a') => {
+    const xhr = new collector.page.XMLHttpRequest();
+    xhr.response = response;
+    xhr.open('GET', `/ad/api/v1/account/user/info?aavid=${account}`, true);
+    xhr.send();
+  };
+  query(shopInfoResponse('advertiser-b'), 'advertiser-b');
+  assert.equal(collector.currentShop(), null);
+  query(shopInfoResponse('advertiser-b'));
+  assert.equal(collector.currentShop(), null);
+  query(shopInfoResponse());
+  assert.equal(collector.currentShop().name, '测试旗舰店');
+  const run = collector.planBatch([]);
+  query(shopInfoResponse('advertiser-a', 'shop-b', '另一家店铺'));
+  assert.equal(collector.currentShop().name, '另一家店铺');
+  assert.equal(collector.workbookSnapshot(run).shop.name, '测试旗舰店');
+});
+
+test('late Qianchuan shop responses cannot overwrite the active account or a newer response', async () => {
+  const pending = [];
+  const collector = loadQianchuanModule({ fetch: () => new Promise((resolve) => pending.push(resolve)) });
+  const request = (account) => collector.page.fetch(`https://qianchuan.jinritemai.com/ad/api/v1/account/user/info?aavid=${account}`);
+  const oldRequest = request('advertiser-a');
+  collector.page.location.search = '?aavid=advertiser-b';
+  const newRequest = request('advertiser-b');
+  pending[1](fetchResponse(shopInfoResponse('advertiser-b', 'shop-b', '新账户店铺')));
+  await newRequest;
+  await new Promise(setImmediate);
+  pending[0](fetchResponse(shopInfoResponse()));
+  await oldRequest;
+  await new Promise(setImmediate);
+  assert.equal(collector.currentShop().name, '新账户店铺');
+  const earlier = request('advertiser-b');
+  const later = request('advertiser-b');
+  pending[3](fetchResponse(shopInfoResponse('advertiser-b', 'shop-c', '最新店铺')));
+  await later;
+  await new Promise(setImmediate);
+  pending[2](fetchResponse(shopInfoResponse('advertiser-b', 'shop-b', '过时店铺')));
+  await earlier;
+  await new Promise(setImmediate);
+  assert.equal(collector.currentShop().name, '最新店铺');
+});
+
+function queryCompassShop(Xhr, id, { status = 200, st = 0, method = 'GET', url = '/business_api/home/unify_track' } = {}) {
+  const xhr = new Xhr();
+  xhr.status = status;
+  xhr.response = { st, data: { shop_id: id } };
+  xhr.open(method, url, true);
+  xhr.setRequestHeader('X-Example', 'unchanged');
+  xhr.send();
+  return xhr;
+}
+
+test('Compass identifies shops from tracking XHR and resolves a name learned by Qianchuan later', () => {
+  const isolated = loadWorkbookModule();
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
+  const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
+  queryCompassList(pageWindow.XMLHttpRequest);
+  assert.equal(collector.currentShop(), null);
+  assert.equal(collector.panelView().shopName, '');
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+  assert.equal(collector.currentShop().name, '');
+  const run = collector.planBatch();
+  const verified = isolated.module.rememberShop('shop-a', '已确认店铺');
+  assert.equal(collector.currentShop().key, verified.key);
+  assert.equal(collector.panelView().shopName, '已确认店铺');
+  assert.equal(isolated.module.downloadCompass(collector.workbookSnapshot(run)), '已确认店铺-抖店-2026-12-02_14-30-05.xlsx');
+  assert.doesNotMatch([...isolated.store.values()].join('\n'), /shop-a/);
+});
+
+test('Compass switching shops clears completed rows and query templates without renaming old exports', () => {
+  const isolated = loadWorkbookModule();
+  isolated.module.rememberShop('shop-a', '原店铺');
+  isolated.module.rememberShop('shop-b', '新店铺');
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
+  const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+  queryCompassList(pageWindow.XMLHttpRequest);
+  const run = collector.planBatch();
+  run.phase = 'complete';
+  run.matches.set('video-a', { title: '原店铺视频', watchCount: 30001 });
+  collector.setBatch(run);
+  isolated.module.save('compass', collector.workbookSnapshot(run));
+  assert.ok(isolated.module.read('compass'));
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-b');
+  assert.equal(collector.currentShop().name, '新店铺');
+  assert.equal(collector.capturedTemplate(), undefined);
+  assert.equal(collector.capturedBatch(), undefined);
+  assert.equal(isolated.module.read('compass'), null);
+  assert.equal(collector.workbookSnapshot(run).shop.name, '原店铺');
+  assert.equal(collector.workbookSnapshot(run).scope, run.scope);
+});
+
+test('Compass shop changes pause an active scan and require a fresh video query', () => {
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
+  const collector = loadCompassModule({ pageWindow });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+  queryCompassList(pageWindow.XMLHttpRequest);
+  const run = collector.planBatch();
+  collector.setBatch(run);
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-b');
+  assert.equal(run.pauseRequested, true);
+  assert.equal(run.restartRequired, true);
+  assert.match(run.error, /店铺已切换/);
+  assert.equal(collector.capturedTemplate(), undefined);
+  assert.notEqual(collector.currentShop().key, run.shop.key);
+});
+
+test('Compass rejects unrelated or failed shop responses instead of reusing an old name', () => {
+  const isolated = loadWorkbookModule();
+  isolated.module.rememberShop('shop-a', '原店铺');
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
+  const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a', { method: 'POST' });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a', { url: 'https://example.test/business_api/home/unify_track' });
+  assert.equal(collector.currentShop(), null);
+  for (const options of [{ status: 403 }, { st: 1 }, {}]) {
+    queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+    assert.equal(collector.currentShop().name, '原店铺');
+    queryCompassShop(pageWindow.XMLHttpRequest, options.status || options.st ? 'shop-a' : undefined, options);
+    assert.equal(collector.currentShop(), null);
+    assert.equal(collector.panelView().shopName, '');
+  }
+});
+
+test('Compass hides pending shop identity and ignores older tracking responses', () => {
+  const isolated = loadWorkbookModule();
+  isolated.module.rememberShop('shop-a', '原店铺');
+  isolated.module.rememberShop('shop-b', '过时店铺');
+  isolated.module.rememberShop('shop-c', '当前店铺');
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr { send() {} } };
+  const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
+  const initial = queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+  initial.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.currentShop().name, '原店铺');
+  const earlier = queryCompassShop(pageWindow.XMLHttpRequest, 'shop-b');
+  assert.equal(collector.currentShop(), null);
+  const later = queryCompassShop(pageWindow.XMLHttpRequest, 'shop-c');
+  later.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.currentShop().name, '当前店铺');
+  earlier.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.currentShop().name, '当前店铺');
+});
+
+test('Compass blocks collection while shop identity is pending and rejects late lists from the old shop', async () => {
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr { send() {} } };
+  const collector = loadCompassModule({ pageWindow });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a').dispatchEvent(new Event('loadend'));
+  queryCompassList(pageWindow.XMLHttpRequest).dispatchEvent(new Event('loadend'));
+  assert.ok(collector.capturedTemplate());
+  assert.equal(collector.panelView().startDisabled, false);
+  const oldList = queryCompassList(pageWindow.XMLHttpRequest);
+  const shopRequest = queryCompassShop(pageWindow.XMLHttpRequest, 'shop-b');
+  assert.equal(collector.panelView().startDisabled, true);
+  await collector.startCollection();
+  assert.equal(collector.capturedBatch(), undefined);
+  shopRequest.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.capturedTemplate(), undefined);
+  oldList.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.capturedTemplate(), undefined);
+  assert.equal(collector.panelView().startDisabled, true);
+  queryCompassList(pageWindow.XMLHttpRequest).dispatchEvent(new Event('loadend'));
+  assert.ok(collector.capturedTemplate());
+  assert.equal(collector.panelView().startDisabled, false);
 });

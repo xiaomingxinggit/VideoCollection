@@ -29,3 +29,13 @@ the same dates, while each page's CSV remains independently downloadable.
 
 Report which checks ran and their results. State when browser verification
 was not performed; do not present automated tests as browser evidence.
+
+For shop identification, verify Qianchuan account-info responses through both
+fetch and XHR, and Compass's `unify_track` XHR response. Confirm the panel uses
+the verified shop name, late responses cannot overwrite a new account, and
+Compass resolves names only by the matching shop ID. Single-page and combined
+Excel filenames use `店铺名称-来源-YYYY-MM-DD_HH-mm-ss.xlsx`, with source `千川`,
+`抖店`, or `抖店+千川`. Use the collection's shop name (`店铺未识别` when unknown)
+and the current download time in `Asia/Shanghai`, not the collection period;
+known different shops cannot be combined. Check long names at narrow widths in
+both themes. Excel exports retain only the original detail sheets.

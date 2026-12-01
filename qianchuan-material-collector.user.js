@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.7.11
+// @version      1.7.14
 // @description  采集千川素材与抖店自营视频，支持单页与双页 Excel 原始明细导出。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -41,6 +41,66 @@ const videoCollectionWorkbook = (() => {
   const labels = Object.freeze({ qianchuan: '千川素材', compass: '自营视频' });
   const countFormat = new Intl.NumberFormat('zh-CN');
   const maxPairAgeMs = 24 * 60 * 60 * 1000;
+  const shopStorageKey = 'video-collection:shops:v1';
+
+  function normalizeShop(shop) {
+    if (!shop || !/^v1:[a-z0-9]+$/.test(shop.key) || typeof shop.name !== 'string') return null;
+    return { key: shop.key, name: shop.name.trim() };
+  }
+
+  function shopNames() {
+    try {
+      const stored = typeof GM_getValue === 'function' ? GM_getValue(shopStorageKey, '{}') : '{}';
+      const names = JSON.parse(stored);
+      return names && typeof names === 'object' && !Array.isArray(names) ? names : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function shopIdentity(id) {
+    if (typeof id !== 'string' || !id.trim()) return null;
+    const key = scopeFingerprint(`shop:${id.trim()}`);
+    const name = shopNames()[key];
+    return { key, name: typeof name === 'string' ? name : '' };
+  }
+
+  function rememberShop(id, name) {
+    const shop = shopIdentity(id);
+    if (!shop || typeof name !== 'string' || !name.trim()) return null;
+    shop.name = name.trim();
+    try {
+      const names = shopNames();
+      if (names[shop.key] !== shop.name && typeof GM_setValue === 'function') {
+        names[shop.key] = shop.name;
+        GM_setValue(shopStorageKey, JSON.stringify(names));
+      }
+    } catch {
+      // The current page can still show the verified name without cross-tab storage.
+    }
+    return shop;
+  }
+
+  function resolveShop(value) {
+    const shop = normalizeShop(value);
+    if (!shop || shop.name) return shop;
+    const name = shopNames()[shop.key];
+    return { ...shop, name: typeof name === 'string' ? name : '' };
+  }
+
+  function excelFilename(source, snapshot, downloadedAt) {
+    const name = resolveShop(snapshot.shop)?.name || '店铺未识别';
+    const safeName = Array.from(name.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_'))
+      .slice(0, 80).join('').replace(/[. ]+$/g, '') || '店铺未识别';
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(downloadedAt);
+    const date = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+    const timestamp = `${date.year}-${date.month}-${date.day}_${date.hour}-${date.minute}-${date.second}`;
+    return `${safeName}-${source}-${timestamp}.xlsx`;
+  }
 
   function isDate(value) {
     const text = String(value);
@@ -89,6 +149,7 @@ const videoCollectionWorkbook = (() => {
       || value.startDate > value.endDate || !/^v1:[a-z0-9]+$/.test(value.scope)
       || !Number.isFinite(Date.parse(value.collectedAt))
       || !Number.isSafeInteger(value.scanned) || value.scanned < 0
+      || (value.shop != null && !normalizeShop(value.shop))
       || !Array.isArray(value.rows) || !value.rows.every((row) => validRow(source, row))) {
       return null;
     }
@@ -145,6 +206,7 @@ const videoCollectionWorkbook = (() => {
         source,
         complete: true,
         scope: scopeFingerprint(snapshot.scope),
+        shop: resolveShop(snapshot.shop),
         startDate: snapshot.startDate,
         endDate: snapshot.endDate,
         collectedAt: new Date().toISOString(),
@@ -191,16 +253,22 @@ const videoCollectionWorkbook = (() => {
     const closeInTime = complete && Math.abs(
       Date.parse(qianchuan.collectedAt) - Date.parse(compass.collectedAt),
     ) <= maxPairAgeMs;
-    const ready = complete && samePeriod && closeInTime;
+    const sameShop = complete && qianchuan.shop?.key && compass.shop?.key
+      ? qianchuan.shop.key === compass.shop.key : null;
+    const ready = complete && samePeriod && closeInTime && sameShop !== false;
     let message = '两个页面采集完成后可下载总 Excel。';
-    if (complete && !samePeriod) message = '两个页面的采集日期不一致，请用相同日期重新采集。';
+    if (sameShop === false) message = '两个页面采集的店铺不同，请切换到同一店铺后重新采集。';
+    else if (complete && !samePeriod) message = '两个页面的采集日期不一致，请用相同日期重新采集。';
     else if (complete && !closeInTime) message = '两个页面的采集时间相隔超过 24 小时，请重新采集。';
-    else if (ready) message = '两个页面已采集，请确认属于同一店铺后下载总 Excel。';
+    else if (ready) message = sameShop
+      ? '同一店铺的两个页面已采集，可以下载总 Excel。'
+      : '两个页面已采集，请确认属于同一店铺后下载总 Excel。';
     return {
       qianchuan,
       compass,
       ready,
       samePeriod,
+      shop: sameShop ? resolveShop(qianchuan.shop) : null,
       message,
       period: ready ? { startDate: qianchuan.startDate, endDate: qianchuan.endDate } : null,
       items: [statusItem('qianchuan', qianchuan), statusItem('compass', compass)],
@@ -265,15 +333,17 @@ const videoCollectionWorkbook = (() => {
   }
 
   function downloadQianchuan(snapshot) {
+    const downloadedAt = new Date();
     const workbook = buildQianchuanWorkbook(snapshot);
-    const filename = `qianchuan-material-${snapshot.startDate}_${snapshot.endDate}.xlsx`;
+    const filename = excelFilename('千川', snapshot, downloadedAt);
     XLSX.writeFileXLSX(workbook, filename, { compression: true });
     return filename;
   }
 
   function downloadCompass(snapshot) {
+    const downloadedAt = new Date();
     const workbook = buildCompassWorkbook(snapshot);
-    const filename = `compass-self-video-${snapshot.startDate}_${snapshot.endDate}.xlsx`;
+    const filename = excelFilename('抖店', snapshot, downloadedAt);
     XLSX.writeFileXLSX(workbook, filename, { compression: true });
     return filename;
   }
@@ -291,9 +361,10 @@ const videoCollectionWorkbook = (() => {
   }
 
   function downloadCombined() {
+    const downloadedAt = new Date();
     const state = summary();
     const workbook = buildWorkbook(state);
-    const filename = `video-collection-summary-${state.period.startDate}_${state.period.endDate}.xlsx`;
+    const filename = excelFilename('抖店+千川', { shop: state.shop }, downloadedAt);
     XLSX.writeFileXLSX(workbook, filename, { compression: true });
     return filename;
   }
@@ -301,7 +372,7 @@ const videoCollectionWorkbook = (() => {
   function subscribe(callback) {
     if (typeof GM_addValueChangeListener !== 'function') return [];
     const listeners = [];
-    for (const key of Object.values(storageKeys)) {
+    for (const key of [...Object.values(storageKeys), shopStorageKey]) {
       try {
         listeners.push(GM_addValueChangeListener(key, callback));
       } catch {
@@ -325,7 +396,7 @@ const videoCollectionWorkbook = (() => {
   return {
     begin, buildCompassWorkbook, buildQianchuanWorkbook, buildWorkbook,
     downloadCombined, downloadCompass, downloadQianchuan, invalidate, read, save, storageKeys,
-    subscribe, summary, unsubscribe,
+    rememberShop, resolveShop, shopIdentity, shopStorageKey, subscribe, summary, unsubscribe,
   };
 })();
 
@@ -591,6 +662,30 @@ const videoCollectionLiquidUi = (() => {
     }
 
     .vc-panel-body > * { flex-shrink: 0; }
+
+    .vc-shop {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 4px 10px;
+      margin: 0;
+      padding: 4px 2px;
+      line-height: 1.5;
+    }
+
+    .vc-shop dt {
+      color: var(--vc-muted);
+      font-size: 12.5px;
+    }
+
+    .vc-shop dd {
+      min-width: 0;
+      margin: 0;
+      color: var(--vc-text);
+      font-size: 13px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
 
     /* Merged Status Banner */
     .vc-banner {
@@ -981,15 +1076,6 @@ const videoCollectionLiquidUi = (() => {
       transition: width 250ms ease;
     }
 
-    .vc-table-scroll {
-      max-height: 210px;
-      margin-top: 10px;
-      overflow: auto;
-      background: transparent;
-      border: 1px solid var(--vc-border-soft);
-      border-radius: 13px;
-    }
-
     /* Sticky Action Footer */
     .vc-footer {
       display: flex;
@@ -1009,40 +1095,6 @@ const videoCollectionLiquidUi = (() => {
       flex: 1.25;
       font-size: 13px;
     }
-
-    .vc-result-table {
-      width: 100%;
-      color: var(--vc-text);
-      background: transparent;
-      border-collapse: separate;
-      border-spacing: 0;
-      font-size: 13px;
-    }
-
-    .vc-result-table th,
-    .vc-result-table td {
-      padding: 9px 11px;
-      border-bottom: 1px solid var(--vc-border-soft);
-      line-height: 1.45;
-      text-align: left;
-      vertical-align: top;
-      overflow-wrap: anywhere;
-    }
-
-    .vc-result-table th {
-      position: sticky;
-      z-index: 1;
-      top: 0;
-      color: var(--vc-muted);
-      background: var(--vc-control);
-      font-size: 12px;
-      font-weight: 720;
-    }
-
-    .vc-result-table tbody tr:last-child td { border-bottom: 0; }
-    .vc-result-table tbody tr:hover td { background: var(--vc-accent-soft); }
-    .vc-result-table .vc-number { text-align: right; }
-    .vc-number { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
     .vc-panel-enter-active,
     .vc-panel-leave-active { transition: opacity 200ms ease, transform 240ms cubic-bezier(.2, .8, .2, 1); }
@@ -1070,9 +1122,6 @@ const videoCollectionLiquidUi = (() => {
       .vc-workbook-grid { grid-template-columns: 1fr; }
       .vc-kpi-grid.is-quad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .vc-shell .el-segmented__item { min-width: 42px; }
-      .vc-result-table { table-layout: auto; font-size: 12px; }
-      .vc-result-table col { width: auto !important; min-width: 0 !important; }
-      .vc-result-table th, .vc-result-table td { padding-inline: 8px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1163,6 +1212,10 @@ const videoCollectionLiquidUi = (() => {
           </header>
 
           <div class="vc-panel-body">
+            <dl class="vc-shop" aria-live="polite" aria-atomic="true">
+              <dt>当前店铺</dt>
+              <dd>{{ view.shopName || '未识别' }}</dd>
+            </dl>
             <div class="vc-banner" :class="banner.state" role="status">
               <span class="vc-banner-dot" aria-hidden="true"></span>
               <div class="vc-banner-copy">
@@ -1277,39 +1330,6 @@ const videoCollectionLiquidUi = (() => {
               </div>
               <div v-if="view.progressPercent > 0" class="vc-progress-track">
                 <div class="vc-progress-fill" :style="{ width: view.progressPercent + '%' }"></div>
-              </div>
-              <div v-if="view.rows.length" class="vc-table-scroll">
-                <table class="vc-result-table" :aria-label="config.tableLabel">
-                  <colgroup>
-                    <col
-                      v-for="column in view.columns"
-                      :key="column.prop"
-                      :style="{
-                        width: column.width ? column.width + 'px' : undefined,
-                        minWidth: column.minWidth ? column.minWidth + 'px' : undefined,
-                      }"
-                    >
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th
-                        v-for="column in view.columns"
-                        :key="column.prop"
-                        scope="col"
-                        :class="{ 'vc-number': column.numeric }"
-                      >{{ column.label }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="row in view.rows" :key="row.key">
-                      <td
-                        v-for="column in view.columns"
-                        :key="column.prop"
-                        :class="{ 'vc-number': column.numeric }"
-                      >{{ row[column.prop] }}</td>
-                    </tr>
-                  </tbody>
-                </table>
               </div>
             </section>
           </div>
@@ -1762,6 +1782,7 @@ const videoCollectionLiquidUi = (() => {
   const origin = 'https://qianchuan.jinritemai.com';
   const pagePath = '/dataV3/roi2-material-analysis';
   const statPath = '/ad/api/data/v1/common/statQuery';
+  const shopInfoPath = '/ad/api/v1/account/user/info';
   const modeCodes = ['2', '1'];
   const modes = {
     '2': { label: '推直播间', impressionMetric: 'live_show_count_for_roi2_v2' },
@@ -1773,7 +1794,6 @@ const videoCollectionLiquidUi = (() => {
   const batchLimit = 100;
   const pageDelayMs = 300;
   const requestTimeoutMs = 15000;
-  const previewLimit = 50;
   const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
 
   function currentMonthPeriod(now = new Date()) {
@@ -1830,6 +1850,8 @@ const videoCollectionLiquidUi = (() => {
   if (currentPage() === null) return;
 
   let captureAccount = currentPage();
+  let shopProfile;
+  let latestShopSequence = 0;
   const templates = new Map();
   let nextSequence = 1;
   let batch;
@@ -1852,6 +1874,35 @@ const videoCollectionLiquidUi = (() => {
     const source = url.searchParams.get('reqFrom');
     return url.origin === origin && url.pathname === statPath
       && (source === null || source === 'roi2_material_list') ? url : null;
+  }
+
+  function matchShopEndpoint(method, input) {
+    if (String(method).toUpperCase() !== 'GET') return null;
+    const url = new URL(input, location.href);
+    return url.origin === origin && url.pathname === shopInfoPath
+      && url.searchParams.get('aavid') === currentPage() ? url : null;
+  }
+
+  function currentShop() {
+    return shopProfile?.account === currentPage() ? shopProfile.shop : null;
+  }
+
+  function captureShopInfo(request, result) {
+    if (request.sequence !== latestShopSequence || request.account !== currentPage() || !succeeded(result)) return;
+    const data = result.json?.data;
+    if (data?.accountInfo?.advId !== request.account) return;
+    const shop = videoCollectionWorkbook.rememberShop(data.shopInfo?.shopId, data.shopInfo?.shopName);
+    if (!shop) return;
+    if (batch?.shop && batch.shop.key !== shop.key) {
+      videoCollectionWorkbook.invalidate('qianchuan');
+      if (batch.phase === 'running') {
+        batch.restartRequired = true;
+        batch.pauseRequested = true;
+        batch.error = '当前店铺已切换，请重新采集。';
+      } else batch = undefined;
+    }
+    shopProfile = { account: request.account, shop };
+    updatePanel();
   }
 
   function singleFilter(conditions, field) {
@@ -2000,6 +2051,9 @@ const videoCollectionLiquidUi = (() => {
       const account = currentPage();
       const url = account === null ? null : matchEndpoint(method, input);
       if (url) requests.set(this, { account, url, headers: [] });
+      else if (account !== null && matchShopEndpoint(method, input)) {
+        requests.set(this, { account, kind: 'shop' });
+      }
     } catch {
       // Leave validation to the page's original transport.
     }
@@ -2009,7 +2063,7 @@ const videoCollectionLiquidUi = (() => {
   xhrPrototype.setRequestHeader = function setRequestHeader(name, value) {
     const result = xhrSetHeader.apply(this, arguments);
     const request = requests.get(this);
-    if (request && !/^cookie2?$/i.test(name)) request.headers.push([String(name), String(value)]);
+    if (request?.headers && !/^cookie2?$/i.test(name)) request.headers.push([String(name), String(value)]);
     return result;
   };
 
@@ -2018,11 +2072,16 @@ const videoCollectionLiquidUi = (() => {
     let listener;
     if (request && request.account === currentPage()) {
       request.sequence = nextSequence++;
-      const withCredentials = this.withCredentials;
-      const template = readTemplate(request, body,
-        (nextBody, signal) => replayXhr(request, nextBody, withCredentials, signal));
-      if (template) {
-        listener = () => saveTemplate(template, readXhr(this));
+      if (request.kind === 'shop') {
+        latestShopSequence = request.sequence;
+        listener = () => captureShopInfo(request, readXhr(this));
+      } else {
+        const withCredentials = this.withCredentials;
+        const template = readTemplate(request, body,
+          (nextBody, signal) => replayXhr(request, nextBody, withCredentials, signal));
+        if (template) listener = () => saveTemplate(template, readXhr(this));
+      }
+      if (listener) {
         this.addEventListener('loadend', listener, { once: true });
       }
     }
@@ -2049,17 +2108,25 @@ const videoCollectionLiquidUi = (() => {
     const account = currentPage();
     let snapshot;
     let url;
+    let shopRequest;
     try {
       if (account !== null) {
         const isRequest = input instanceof Request;
         url = matchEndpoint(init?.method ?? (isRequest ? input.method : 'GET'), isRequest ? input.url : input);
         if (url) snapshot = new Request(isRequest ? input.clone() : input, init);
+        else if (matchShopEndpoint(init?.method ?? (isRequest ? input.method : 'GET'), isRequest ? input.url : input)) {
+          shopRequest = { account, sequence: nextSequence++ };
+          latestShopSequence = shopRequest.sequence;
+        }
       }
     } catch {
       // Leave validation to the page's original transport.
     }
 
     const pending = pageFetch.apply(this, arguments);
+    if (shopRequest) {
+      pending.then(readFetch).then((result) => captureShopInfo(shopRequest, result)).catch(() => {});
+    }
     if (snapshot) {
       const result = pending.then(readFetch, () => ({ status: 0 }));
       observeFetch({ account, url, sequence: nextSequence++ }, snapshot, result).catch(() => {});
@@ -2085,6 +2152,7 @@ const videoCollectionLiquidUi = (() => {
   function planBatch(list) {
     return {
       account: currentPage(),
+      shop: currentShop(),
       ...selectedPeriod,
       phase: 'running',
       scans: list.map((template) => ({
@@ -2306,6 +2374,7 @@ const videoCollectionLiquidUi = (() => {
     }
     return {
       scope: run.account || 'default',
+      shop: run.shop,
       startDate: run.startTime.slice(0, 10),
       endDate: run.endTime.slice(0, 10),
       scanned: totals.scanned,
@@ -2362,25 +2431,12 @@ const videoCollectionLiquidUi = (() => {
     const differentScopes = list.filter((item) => item && !samePeriod(item, run ?? selectedPeriod));
     const totals = summarize(run);
     const workbookState = videoCollectionWorkbook.summary();
-    const rows = [];
-
-    for (const scan of run?.scans ?? []) {
-      for (const item of scan.matches.values()) {
-        if (rows.length >= previewLimit) break;
-        rows.push({
-          key: `${scan.mode}:${item.id || rows.length}`,
-          type: modes[scan.mode].label,
-          name: item.name,
-          spend: numberFormat.format(item.spendCents / 100),
-          impressions: numberFormat.format(item.impressions),
-        });
-      }
-    }
-
     let status = '';
     if (dateError) status = dateError;
     else if (running) status = run.pauseRequested ? '正在暂停' : '正在逐页采集，请保持页面打开。';
-    else if (complete) status = run.storageError || '两类素材筛选完成，可以下载当前 CSV。';
+    else if (complete) status = run.storageError || (!run.shop && currentShop()?.name
+      ? '店铺信息晚于本次采集，请重新采集以在文件名中显示店铺名。'
+      : '两类素材筛选完成，可以导出 Excel。');
     else if (run?.phase === 'paused') status = run.error || '采集已暂停，进度已保留。';
 
     const scopeNote = differentScopes.length
@@ -2389,6 +2445,7 @@ const videoCollectionLiquidUi = (() => {
 
     return {
       periodLabel: '统计周期',
+      shopName: currentShop()?.name || '',
       periodText: periodText(run ?? selectedPeriod),
       periodAutomatic,
       startDate: selectedPeriod.startTime.slice(0, 10),
@@ -2427,15 +2484,7 @@ const videoCollectionLiquidUi = (() => {
         `达标 ${numberFormat.format(totals.matches)} 条`,
         `消耗 ${numberFormat.format(totals.spendCents / 100)} 元`,
         `展现 ${numberFormat.format(totals.impressions)} 次`,
-        totals.matches > previewLimit ? `预览前 ${previewLimit} 条` : '',
       ].filter(Boolean).join(' '),
-      rows,
-      columns: [
-        { prop: 'type', label: '推广类型', width: 92 },
-        { prop: 'name', label: '素材', minWidth: 180 },
-        { prop: 'spend', label: '消耗（元）', width: 104, align: 'right', numeric: true },
-        { prop: 'impressions', label: '展现（次）', width: 110, align: 'right', numeric: true },
-      ],
     };
   }
 
@@ -2466,7 +2515,6 @@ const videoCollectionLiquidUi = (() => {
         launcherLabel: '素材采集',
         panelTop: '250px',
         downloadLabel: '导出 Excel',
-        tableLabel: '符合筛选条件的素材',
       },
       initialPeriod: () => ({
         startDate: selectedPeriod.startTime.slice(0, 10),
@@ -2513,12 +2561,12 @@ const videoCollectionLiquidUi = (() => {
   const origin = 'https://compass.jinritemai.com';
   const pagePath = '/shop/video/self';
   const listPath = '/compass_api/shop/video/overview/video_list';
+  const shopInfoPath = '/business_api/home/unify_track';
   const pageWindow = typeof unsafeWindow === 'object' && unsafeWindow ? unsafeWindow : window;
   const minWatchCount = 20000;
   const maxPages = 500;
   const pageDelayMs = 300;
   const requestTimeoutMs = 15000;
-  const previewLimit = 50;
   const numberFormat = new Intl.NumberFormat('zh-CN');
 
   function onSelfVideoPage() {
@@ -2585,6 +2633,9 @@ const videoCollectionLiquidUi = (() => {
   }
 
   let template;
+  let shop;
+  let shopPending = false;
+  let latestShopSequence = 0;
   let nextSequence = 1;
   let batch;
   let selectedPeriod = currentMonthPeriod();
@@ -2609,6 +2660,27 @@ const videoCollectionLiquidUi = (() => {
     url.searchParams.set('sort_field', 'watch_cnt');
     url.searchParams.set('is_asc', 'false');
     return url;
+  }
+
+  function currentShop() {
+    return shopPending ? null : videoCollectionWorkbook.resolveShop(shop);
+  }
+
+  function captureShopInfo(request, result) {
+    if (request.sequence !== latestShopSequence || !onSelfVideoPage()) return;
+    shopPending = false;
+    const next = succeeded(result) ? videoCollectionWorkbook.shopIdentity(result.json?.data?.shop_id) : null;
+    if (shop && (!next || next.key !== shop.key)) {
+      template = undefined;
+      videoCollectionWorkbook.invalidate('compass');
+      if (batch?.phase === 'running') {
+        batch.restartRequired = true;
+        batch.pauseRequested = true;
+        batch.error = '当前店铺已切换，请重新查询视频明细后采集。';
+      } else batch = undefined;
+    }
+    shop = next;
+    updatePanel();
   }
 
   function readTemplate(request, body, withCredentials) {
@@ -2687,13 +2759,13 @@ const videoCollectionLiquidUi = (() => {
   }
 
   function matchesBatch(run) {
-    return onSelfVideoPage() && template && run.queryKey === template.keyForPeriod(run);
+    return !shopPending && onSelfVideoPage() && template && run.queryKey === template.keyForPeriod(run);
   }
 
   function collectionScope() {
     const accountType = template?.source.searchParams.get('account_type') || 'default';
     const authorId = template?.source.searchParams.get('author_id') || 'default';
-    return `${accountType}:${authorId}`;
+    return `${currentShop()?.key || 'unknown'}:${accountType}:${authorId}`;
   }
 
   function syncAutomaticPeriod() {
@@ -2707,6 +2779,7 @@ const videoCollectionLiquidUi = (() => {
 
   function saveTemplate(candidate, result) {
     if (!succeeded(result) || !Array.isArray(tableFrom(result)?.data) || !onSelfVideoPage()) return;
+    if (candidate.sequence < latestShopSequence) return;
     if ((template?.sequence ?? 0) > candidate.sequence) return;
     template = candidate;
     if (batch && !matchesBatch(batch)) {
@@ -2728,6 +2801,12 @@ const videoCollectionLiquidUi = (() => {
     try {
       const url = onSelfVideoPage() ? matchEndpoint(args[0], args[1]) : null;
       if (url) requests.set(xhr, { url, headers: [] });
+      else if (onSelfVideoPage() && String(args[0]).toUpperCase() === 'GET') {
+        const infoUrl = new URL(args[1], location.href);
+        if (infoUrl.origin === origin && infoUrl.pathname === shopInfoPath) {
+          requests.set(xhr, { kind: 'shop' });
+        }
+      }
     } catch {
       // Leave invalid requests to the page's original transport.
     }
@@ -2738,7 +2817,7 @@ const videoCollectionLiquidUi = (() => {
     const result = setRequestHeader.apply(xhr, args);
     const request = requests.get(xhr);
     const [name, value] = args;
-    if (request && !/^cookie2?$/i.test(name)) request.headers.push([String(name), String(value)]);
+    if (request?.headers && !/^cookie2?$/i.test(name)) request.headers.push([String(name), String(value)]);
     return result;
   }
 
@@ -2748,9 +2827,16 @@ const videoCollectionLiquidUi = (() => {
     let listener;
     if (request && onSelfVideoPage()) {
       request.sequence = nextSequence++;
-      const candidate = readTemplate(request, args[0], xhr.withCredentials);
-      if (candidate) {
-        listener = () => saveTemplate(candidate, readXhr(xhr));
+      if (request.kind === 'shop') {
+        latestShopSequence = request.sequence;
+        shopPending = true;
+        updatePanel();
+        listener = () => captureShopInfo(request, readXhr(xhr));
+      } else {
+        const candidate = readTemplate(request, args[0], xhr.withCredentials);
+        if (candidate) listener = () => saveTemplate(candidate, readXhr(xhr));
+      }
+      if (listener) {
         xhr.addEventListener('loadend', listener, { once: true });
       }
     }
@@ -2839,6 +2925,8 @@ const videoCollectionLiquidUi = (() => {
   function planBatch() {
     return {
       ...selectedPeriod,
+      scope: collectionScope(),
+      shop: currentShop(),
       phase: 'running',
       queryKey: template.keyForPeriod(selectedPeriod),
       pageNo: 1,
@@ -2946,7 +3034,7 @@ const videoCollectionLiquidUi = (() => {
   }
 
   async function startCollection() {
-    if (!template || dateError || batch?.phase === 'running') return;
+    if (!template || shopPending || dateError || batch?.phase === 'running') return;
     const resume = canResume(batch);
     if (!resume) videoCollectionWorkbook.begin('compass', collectionScope(), selectedPeriod);
     const run = resume ? batch : planBatch();
@@ -2984,7 +3072,8 @@ const videoCollectionLiquidUi = (() => {
 
   function workbookSnapshot(run) {
     return {
-      scope: collectionScope(),
+      scope: run.scope,
+      shop: run.shop,
       startDate: run.startDate,
       endDate: run.endDate,
       scanned: run.scanned,
@@ -3027,25 +3116,27 @@ const videoCollectionLiquidUi = (() => {
     const running = run?.phase === 'running';
     const complete = run?.phase === 'complete';
     const differentScope = template && !samePeriod(template.sourcePeriod, run ?? selectedPeriod);
-    const matches = sortedMatches(run);
     const workbookState = videoCollectionWorkbook.summary();
     let status = '';
 
     if (dateError) status = dateError;
     else if (running) status = run.pauseRequested ? '正在暂停' : '正在逐页采集，请保持页面打开。';
-    else if (complete) status = run.storageError || '自营视频筛选完成，可以导出 Excel。';
+    else if (complete) status = run.storageError || (!run.shop && currentShop()?.name
+      ? '店铺信息晚于本次采集，请重新采集以在文件名中显示店铺名。'
+      : '自营视频筛选完成，可以导出 Excel。');
     else if (run?.phase === 'paused') status = run.error || '采集已暂停，进度已保留。';
     else if (!template) status = '请刷新页面或重新查询视频明细，等待捕获列表请求。';
 
     return {
       periodLabel: '采集日期',
+      shopName: currentShop()?.name || '',
       periodText: periodText(run ?? selectedPeriod),
       periodAutomatic,
       startDate: selectedPeriod.startDate,
       endDate: selectedPeriod.endDate,
       running,
       pauseDisabled: Boolean(run?.pauseRequested),
-      startDisabled: !template || Boolean(dateError),
+      startDisabled: !template || shopPending || Boolean(dateError),
       downloadDisabled: !complete || Boolean(dateError),
       combinedDownloadDisabled: !workbookState.ready,
       workbookItems: workbookState.items,
@@ -3071,17 +3162,7 @@ const videoCollectionLiquidUi = (() => {
       countText: [
         `已采集 ${numberFormat.format(run?.scanned ?? 0)} 条`,
         `达标 ${numberFormat.format(run?.matches.size ?? 0)} 条`,
-        matches.length > previewLimit ? `预览前 ${previewLimit} 条` : '',
       ].filter(Boolean).join(' '),
-      rows: matches.slice(0, previewLimit).map((item, index) => ({
-        key: `${index}:${item.title}:${item.watchCount}`,
-        title: item.title,
-        watchCount: numberFormat.format(item.watchCount),
-      })),
-      columns: [
-        { prop: 'title', label: '标题', minWidth: 260 },
-        { prop: 'watchCount', label: '观看次数', width: 120, align: 'right', numeric: true },
-      ],
     };
   }
 
@@ -3109,7 +3190,6 @@ const videoCollectionLiquidUi = (() => {
         launcherLabel: '自营视频采集',
         panelTop: '300px',
         downloadLabel: '导出 Excel',
-        tableLabel: '符合筛选条件的自营视频',
       },
       initialPeriod: () => ({
         startDate: selectedPeriod.startDate,

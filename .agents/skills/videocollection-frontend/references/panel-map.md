@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 共享面板入口 | `const videoCollectionLiquidUi`、`function mount(options)` | 一个共享 Vue 模板服务两个站点 |
 | 样式与材质 | `const liquidCss`、`.vc-shell`、`.vc-shell.dark` | 在 Shadow DOM 内调整主题变量及 Element Plus 映射 |
-| 面板结构与绑定 | `const template`、`config.tableLabel` | 先检查 view/config 是否已经支持所需变化 |
+| 面板结构与绑定 | `const template`、`view.kpis` | 先检查 view/config 是否已经支持所需变化 |
 | UI 状态刷新 | `view()`、`banner()`、`sync()` | `revision` 触发读取站点 `options.getView()` |
 | 千川配置与视图 | `const origin = 'https://qianchuan.jinritemai.com'`、`panelView()`、`mountPanel()` | 站点 IIFE 内保留独立 hooks 和状态 |
 | 罗盘配置与视图 | `const origin = 'https://compass.jinritemai.com'`、`panelView()`、`mountPanel()` | 同名函数必须结合站点作用域定位 |
@@ -32,7 +32,7 @@
 - `openPanel()` 优先聚焦可用的开始按钮，否则聚焦关闭按钮；关闭后恢复启动按钮焦点。
 - `mounted()` 订阅跨页快照变化，`beforeUnmount()` 取消订阅并清理视口与指针监听器。
 - `app.mount()` 后通过 `finally` 恢复框架全局变量，不让宿主页面持有被替换的对象。
-- 预览由 `previewLimit` 限制为前 50 条；导出使用完整快照，不能从预览行重建。
+- 面板只展示进度和统计，不显示结果明细预览；导出继续使用完整采集快照。
 - 合并下载使用 `summary().ready`：双方快照完成、日期一致、采集时间相差不超过
   `maxPairAgeMs`（24 小时）。空但已完成的快照仍有效，不用行数代替完成状态。
 
