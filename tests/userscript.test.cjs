@@ -356,7 +356,7 @@ test('userscript loads SheetJS between bridges and restores the page global', ()
   assert.equal(sandbox.__sheetBridgeResult.page, pageXlsx);
 });
 
-test('shared storage combines matching page snapshots into a two-sheet workbook', () => {
+test('shared storage combines matching page snapshots into a workbook', () => {
   const qianchuan = {
     scope: 'advertiser-a',
     startDate: '2026-11-01',
@@ -399,7 +399,8 @@ test('shared storage combines matching page snapshots into a two-sheet workbook'
   assert.equal(state.ready, true);
   assert.deepEqual(JSON.parse(JSON.stringify(state.items.map((item) => item.state))), ['done', 'done']);
   const result = workbook.module.buildWorkbook(state);
-  assert.deepEqual(result.SheetNames, ['千川素材', '千川分组汇总', '自营视频', '自营视频分组汇总']);
+  const sheetNames = ['千川素材', '千川分组汇总', '千川分类汇总', '自营视频', '自营视频分组汇总'];
+  assert.deepEqual(result.SheetNames, sheetNames);
   assert.equal(result.Sheets['千川素材'].D2.v, 1234.56);
   assert.equal(result.Sheets['千川素材'].D2.t, 'n');
   assert.equal(result.Sheets['千川素材'].E2.v, 45678);
@@ -409,7 +410,7 @@ test('shared storage combines matching page snapshots into a two-sheet workbook'
   const filename = workbook.module.downloadCombined();
   assert.equal(filename, 'video-collection-summary-2026-11-01_2026-11-25.xlsx');
   assert.equal(workbook.downloads.length, 1);
-  assert.deepEqual(workbook.downloads[0].workbook.SheetNames, ['千川素材', '千川分组汇总', '自营视频', '自营视频分组汇总']);
+  assert.deepEqual(workbook.downloads[0].workbook.SheetNames, sheetNames);
   assert.deepEqual(JSON.parse(JSON.stringify(workbook.downloads[0].options)), { compression: true });
 });
 
@@ -737,7 +738,7 @@ test('Qianchuan kaomoji grouping accumulates live and product spend and impressi
     endDate: '2026-11-25',
     rows,
   });
-  assert.deepEqual(singleWorkbook.SheetNames, ['千川素材', '千川分组汇总']);
+  assert.deepEqual(singleWorkbook.SheetNames, ['千川素材', '千川分组汇总', '千川分类汇总']);
 
   const compassRows = [
     { title: '自营视频一 ww #标签', watchCount: 30001 },
@@ -756,4 +757,53 @@ test('Qianchuan kaomoji grouping accumulates live and product spend and impressi
     rows: compassRows,
   });
   assert.deepEqual(compassWorkbook.SheetNames, ['自营视频', '自营视频分组汇总']);
+});
+
+test('Qianchuan classification counts each metric by creator across both promotion types', () => {
+  const rows = [
+    ['推直播间', 'shared', '标题 ww #标签', 1000, 35000],
+    ['推商品', 'shared', '标题 ww #标签', 2000, 20000],
+    ['推直播间', 'live-1', 'ww', 5000, 100000],
+    ['推商品', 'product-1', 'ww', 10000, 500000],
+    ['推直播间', 'live-2', 'ww', 20000, 1000000],
+    ['推商品', 'product-2', 'ww', 50000, 3000000],
+    ['推直播间', 'live-3', 'ww', 1999.99, 99999],
+    ['推直播间', 'live-4', 'ww', 999.99, 34999],
+    ['推商品', 'product-3', 'ww', 1000, 19999],
+    ['推商品', 'product-4', 'kk', 50000, 3000000],
+    ['推商品', 'untagged', '普通标题', 2000, 35000],
+    ['其他', 'other', 'ww', 50000, 3000000],
+  ].map(([promotionType, materialId, title, spendYuan, impressions]) => ({
+    promotionType, materialId, title, spendYuan, impressions,
+  }));
+
+  const result = workbook.module.buildQianchuanWorkbook({ rows });
+  const sheet = result.Sheets['千川分类汇总'];
+  const [header, ...bandRows] = JSON.parse(JSON.stringify(sheet.__rows));
+  assert.deepEqual(header, ['颜文字记号', '指标区间', '条数']);
+  const bands = [
+    '消耗 1000-2000 元', '消耗 2000-5000 元', '消耗 5000 元-1 万元',
+    '消耗 1-2 万元', '消耗 2-5 万元', '消耗 5 万元及以上',
+    '展现 2-3.5 万次', '展现 3.5-10 万次', '展现 10-50 万次',
+    '展现 50-100 万次', '展现 100-300 万次', '展现 300 万次及以上',
+  ];
+  const countsByPerson = new Map();
+  const expectedMerges = [];
+  for (let start = 0; start < bandRows.length; start += bands.length) {
+    const end = start + bands.length;
+    const group = bandRows.slice(start, end);
+    const [person] = group[0];
+    assert.deepEqual(group.map(([label]) => label), [person, ...Array(bands.length - 1).fill(null)]);
+    assert.deepEqual(group.map(([, band]) => band), bands);
+    countsByPerson.set(person, group.map(([, , count]) => count));
+    expectedMerges.push({ s: { r: start + 1, c: 0 }, e: { r: end, c: 0 } });
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(sheet['!merges'])), expectedMerges);
+  const people = [...countsByPerson.keys()];
+  assert.deepEqual(people.slice(0, 2), ['ww', 'kk']);
+  assert.equal(people.at(-1), '未归类');
+  assert.deepEqual(countsByPerson.get('ww'), [3, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1]);
+  assert.deepEqual(countsByPerson.get('kk'), [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1]);
+  assert.deepEqual(countsByPerson.get('^^'), Array(12).fill(0));
+  assert.deepEqual(countsByPerson.get('未归类'), [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
 });

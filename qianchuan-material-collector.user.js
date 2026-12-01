@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         千川素材请求采集
 // @namespace    VideoCollection
-// @version      1.7.4
+// @version      1.7.7
 // @description  采集千川素材与抖店自营视频，支持单页 CSV 与双页 Excel 汇总导出。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -291,6 +291,53 @@ const videoCollectionWorkbook = (() => {
     ];
   }
 
+  function buildQianchuanClassification(rows) {
+    const spendBands = [
+      [1000, '消耗 1000-2000 元'],
+      [2000, '消耗 2000-5000 元'],
+      [5000, '消耗 5000 元-1 万元'],
+      [10000, '消耗 1-2 万元'],
+      [20000, '消耗 2-5 万元'],
+      [50000, '消耗 5 万元及以上'],
+    ];
+    const impressionBands = [
+      [20000, '展现 2-3.5 万次'],
+      [35000, '展现 3.5-10 万次'],
+      [100000, '展现 10-50 万次'],
+      [500000, '展现 50-100 万次'],
+      [1000000, '展现 100-300 万次'],
+      [3000000, '展现 300 万次及以上'],
+    ];
+    const ordered = groupByKaomoji(
+      rows,
+      (label) => ({
+        label,
+        totalCount: 0,
+        spendCounts: Array(spendBands.length).fill(0),
+        impressionCounts: Array(impressionBands.length).fill(0),
+      }),
+      (target, row) => {
+        if (row.promotionType !== '推直播间' && row.promotionType !== '推商品') return;
+        const spendBand = spendBands.findLastIndex(([min]) => row.spendYuan >= min);
+        const impressionBand = impressionBands.findLastIndex(([min]) => row.impressions >= min);
+        if (spendBand >= 0) target.spendCounts[spendBand] += 1;
+        if (impressionBand >= 0) target.impressionCounts[impressionBand] += 1;
+        target.totalCount += 1;
+      },
+      (a, b) => b.totalCount - a.totalCount,
+    );
+    const bands = [...spendBands, ...impressionBands];
+    const tableRows = [['颜文字记号', '指标区间', '条数']];
+    const merges = [];
+    for (const item of ordered) {
+      const firstRow = tableRows.length;
+      const counts = [...item.spendCounts, ...item.impressionCounts];
+      tableRows.push(...bands.map(([, label], index) => [index === 0 ? item.label : null, label, counts[index]]));
+      merges.push({ s: { r: firstRow, c: 0 }, e: { r: tableRows.length - 1, c: 0 } });
+    }
+    return { tableRows, merges };
+  }
+
   function buildCompassGroupRows(rows) {
     const ordered = groupByKaomoji(
       rows,
@@ -346,6 +393,13 @@ const videoCollectionWorkbook = (() => {
     setNumberFormat(groupSheet, 4, groupRows.length - 1, '#,##0');
     setNumberFormat(groupSheet, 5, groupRows.length - 1, '#,##0');
     XLSX.utils.book_append_sheet(workbook, groupSheet, '千川分组汇总');
+
+    const { tableRows, merges } = buildQianchuanClassification(rows);
+    const classificationSheet = XLSX.utils.aoa_to_sheet(tableRows);
+    classificationSheet['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 10 }];
+    classificationSheet['!merges'] = merges;
+    setNumberFormat(classificationSheet, 2, tableRows.length - 1, '#,##0');
+    XLSX.utils.book_append_sheet(workbook, classificationSheet, '千川分类汇总');
   }
 
   function appendCompassSheets(workbook, rows) {
