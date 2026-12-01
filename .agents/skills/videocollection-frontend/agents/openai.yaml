@@ -1,0 +1,4 @@
+interface:
+  display_name: "VideoCollection 前端"
+  short_description: "用于千川与罗盘采集面板的 Vue 界面开发、交互修复和验收"
+  default_prompt: "使用 $videocollection-frontend 完成当前项目的前端修改，沿用现有 Vue 3、Element Plus 与 Shadow DOM 架构，并验证受影响的交互。"
