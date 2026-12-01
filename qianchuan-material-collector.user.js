@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         千川素材请求采集
+// @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.7.8
+// @version      1.7.9
 // @description  采集千川素材与抖店自营视频，支持单页 CSV 与双页 Excel 汇总导出。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
