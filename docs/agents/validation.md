@@ -10,6 +10,10 @@ Run these commands from the repository root:
 - `node --check qianchuan-material-collector.user.js` checks JavaScript syntax.
 - `node --test tests/userscript.test.cjs` verifies replay parameters, response
   parsing, boundaries, dates, draggable UI geometry, and CSV/XLSX output.
+- `node --test tests/automation.test.cjs` verifies exact account matching,
+  navigation recovery, frozen dates, archival, stopping, ownership and offline sync.
+- `node --test tests/userscript-ui-dates.test.cjs` verifies restored queue dates
+  select the correct period preset without changing the reporting dates.
 - `git diff --check` detects whitespace errors before staging.
 - `git status --short --branch` confirms the branch and intended changes.
 
@@ -18,6 +22,14 @@ from `web/`. Server tests exercise real HTTP requests and temporary storage;
 they do not exercise Tampermonkey permissions or the real commerce pages.
 
 ## Browser Verification
+
+For automatic collection, update the installed userscript and reload both pages.
+Start each platform's queue for one chosen period. Verify all four Qianchuan accounts
+and three Compass shops, return navigation, both Qianchuan promotion types, and one
+archived result per target. Stop mid-run and reload: completed results and the chosen
+dates must remain. Resume and verify the batch's sync/export includes every archived
+account, including the separate Qianchuan account with the `-6` suffix. Missing targets,
+expired login and failed requests must pause visibly without advancing.
 
 For browser verification, install the script and reload each target page. On
 Qianchuan, capture both promotion types and verify both filters. On Compass,

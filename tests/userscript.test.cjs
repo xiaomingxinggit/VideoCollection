@@ -85,6 +85,8 @@ function loadCompassModule({ pageWindow, document = { body: null, addEventListen
       csvText,
       currentMonthPeriod,
       currentShop,
+      refreshIdentity,
+      resetIdentityRecovery,
       capturedTemplate: () => template,
       capturedBatch: () => batch,
       setBatch: (value) => { batch = value; },
@@ -320,6 +322,7 @@ test('userscript bridges Vue into Element Plus and restores globals on skipped C
     ElementPlus: sandboxElementPlus,
     unsafeWindow: pageWindow,
     location: new URL('https://compass.jinritemai.com/shop/video/overview'),
+    document: { body: null, addEventListener() {} },
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
@@ -1465,4 +1468,229 @@ test('Compass blocks collection while shop identity is pending and rejects late 
   queryCompassList(pageWindow.XMLHttpRequest).dispatchEvent(new Event('loadend'));
   assert.ok(collector.capturedTemplate());
   assert.equal(collector.panelView().startDisabled, false);
+});
+
+function identityRecoveryFixture(entries, { initialName = '测试旗舰店' } = {}) {
+  let headerName = initialName;
+  let now = Date.parse('2026-12-02T06:30:05Z');
+  class RecoveryDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const pending = [];
+  const store = new Map();
+  class IdentityXhr extends EventTarget {
+    status = 200;
+    responseType = 'json';
+    response = null;
+    headers = [];
+    open(method, url) { this.method = method; this.url = url; }
+    setRequestHeader(name, value) { this.headers.push([name, value]); }
+    send(body) { this.body = body; pending.push(this); }
+    abort() { this.status = 0; this.dispatchEvent(new Event('loadend')); }
+  }
+  const pageWindow = {
+    XMLHttpRequest: IdentityXhr,
+    performance: { getEntriesByType: () => entries.map((entry) => ({ initiatorType: 'xmlhttprequest', ...entry })) },
+  };
+  const collector = loadCompassModule({
+    pageWindow,
+    dateClass: RecoveryDate,
+    document: {
+      body: null,
+      addEventListener() {},
+      querySelector(selector) {
+        assert.equal(selector, '#compass-shop-header [class*="userName-"]');
+        return { textContent: headerName };
+      },
+    },
+    globals: storageGlobals(store),
+  });
+  return {
+    collector, pending, store, pageWindow,
+    advance(milliseconds) { now += milliseconds; },
+    setHeader(name) { headerName = name; },
+    respond(request, data, status = 200) {
+      request.status = status;
+      request.response = data;
+      request.responseText = JSON.stringify(data);
+      request.dispatchEvent(new Event('load'));
+      request.dispatchEvent(new Event('loadend'));
+    },
+  };
+}
+
+async function recoveryTurn() {
+  for (let index = 0; index < 12; index += 1) await Promise.resolve();
+}
+
+test('Compass recovers missed identity hooks using only the latest observed same-origin identity endpoints', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track?observation=old`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info?testSignature=ephemeral-account`, startTime: 2 },
+    { name: `${host}/business_api/home/unify_track?testSignature=ephemeral-shop`, startTime: 3 },
+    { name: 'https://untrusted.test/business_api/home/unify_track?testSignature=never-replay', startTime: 4 },
+    { name: `${host}/business_api/home/delete_account?testSignature=never-replay`, startTime: 5 },
+    { name: `${host}/business_api/home/unify_track?testSignature=never-replay`, startTime: 6, initiatorType: 'img' },
+    { name: 'https://test-user:test-password@compass.jinritemai.com/business_api/home/unify_track', startTime: 7 },
+  ]);
+  const oldList = queryCompassList(fixture.pageWindow.XMLHttpRequest);
+  fixture.respond(oldList, { st: 0, data: { module_data: { core_data_0: {
+    compass_general_table_value: { data: [] },
+  } } } });
+  assert.ok(fixture.collector.capturedTemplate());
+  fixture.pending.length = 0;
+  const recovered = fixture.collector.refreshIdentity();
+  await recoveryTurn();
+  assert.equal(fixture.pending.length, 1);
+  assert.equal(new URL(fixture.pending[0].url).pathname, '/business_api/home/unify_track');
+  assert.equal(new URL(fixture.pending[0].url).searchParams.get('testSignature'), 'ephemeral-shop');
+  fixture.respond(fixture.pending[0], { st: 0, data: { shop_id: 'private-recovered-shop' } });
+  await recoveryTurn();
+  assert.equal(fixture.pending.length, 2);
+  assert.equal(new URL(fixture.pending[1].url).pathname, '/ecomauth/loginv1/get_account_info');
+  fixture.respond(fixture.pending[1], { st: 0, code: 0, data: {
+    account_id: 'private-recovered-shop', account_name: '测试旗舰店',
+  } });
+  await recovered;
+  assert.equal(fixture.collector.currentShop().name, '测试旗舰店');
+  assert.equal(fixture.collector.capturedTemplate(), undefined, 'identity recovery must require a new video query');
+  assert.equal(fixture.collector.panelView().startDisabled, true);
+  for (const request of fixture.pending) {
+    assert.equal(request.method, 'GET');
+    assert.equal(new URL(request.url).origin, host);
+    assert.deepEqual(request.headers, []);
+  }
+  assert.doesNotMatch([...fixture.store.values()].join('\n'), /private-recovered-shop|testSignature|ephemeral-|never-replay/);
+  await fixture.collector.refreshIdentity();
+  assert.equal(fixture.pending.length, 2, 'a recovered identity does not cause another replay');
+});
+
+test('Compass discards identity recovery responses when the visible shop changes during the request', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info`, startTime: 2 },
+  ]);
+  const recovered = fixture.collector.refreshIdentity();
+  const settled = Promise.resolve(recovered).catch((error) => error);
+  await recoveryTurn();
+  fixture.setHeader('切换后的旗舰店');
+  fixture.respond(fixture.pending[0], { st: 0, data: { shop_id: 'old-private-shop' } });
+  await recoveryTurn();
+  if (fixture.pending[1]) fixture.respond(fixture.pending[1], { st: 0, data: {
+    account_id: 'old-private-shop', account_name: '测试旗舰店',
+  } });
+  await settled;
+  assert.equal(fixture.collector.currentShop(), null);
+  assert.equal(fixture.collector.panelView().shopName, '');
+  assert.doesNotMatch([...fixture.store.values()].join('\n'), /old-private-shop|测试旗舰店/);
+});
+
+test('Compass rejects mismatched recovered account IDs and permits a fresh retry only after reset', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info`, startTime: 2 },
+  ]);
+  const recovered = fixture.collector.refreshIdentity();
+  const rejected = assert.rejects(recovered, /身份|名称|店铺/);
+  await recoveryTurn();
+  fixture.respond(fixture.pending[0], { st: 0, data: { shop_id: 'expected-private-shop' } });
+  await recoveryTurn();
+  fixture.respond(fixture.pending[1], { st: 0, data: {
+    account_id: 'different-private-shop', account_name: '测试旗舰店',
+  } });
+  await rejected;
+  assert.equal(fixture.collector.currentShop(), null);
+  assert.equal(fixture.collector.panelView().startDisabled, true);
+  await assert.rejects(fixture.collector.refreshIdentity(), /身份|名称|店铺/);
+  assert.equal(fixture.pending.length, 2, 'a failed recovery does not replay continuously');
+  fixture.collector.resetIdentityRecovery();
+  const retry = fixture.collector.refreshIdentity();
+  await recoveryTurn();
+  fixture.respond(fixture.pending[2], { st: 0, data: { shop_id: 'expected-private-shop' } });
+  await recoveryTurn();
+  fixture.respond(fixture.pending[3], { st: 0, data: {
+    account_id: 'expected-private-shop', account_name: '测试旗舰店',
+  } });
+  assert.equal(await retry, true);
+  assert.equal(fixture.collector.currentShop().name, '测试旗舰店');
+  assert.doesNotMatch([...fixture.store.values()].join('\n'), /expected-private-shop|different-private-shop/);
+});
+
+test('a late identity recovery cannot erase a newer identity captured from the page', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info`, startTime: 2 },
+  ]);
+  const recovered = fixture.collector.refreshIdentity();
+  const rejected = assert.rejects(recovered, /身份|变化|店铺/);
+  await recoveryTurn();
+  fixture.respond(fixture.pending[0], { st: 0, data: { shop_id: 'old-private-shop' } });
+  await recoveryTurn();
+  const oldAccountResponse = fixture.pending[1];
+  fixture.setHeader('新的测试旗舰店');
+  const currentShop = queryCompassShop(fixture.pageWindow.XMLHttpRequest, 'new-private-shop');
+  fixture.respond(currentShop, { st: 0, data: { shop_id: 'new-private-shop' } });
+  const currentAccount = queryCompassAccount(fixture.pageWindow.XMLHttpRequest, 'new-private-shop', '新的测试旗舰店');
+  fixture.respond(currentAccount, { st: 0, data: {
+    account_id: 'new-private-shop', account_name: '新的测试旗舰店',
+  } });
+  assert.equal(fixture.collector.currentShop().name, '新的测试旗舰店');
+  fixture.respond(oldAccountResponse, { st: 0, data: {
+    account_id: 'old-private-shop', account_name: '测试旗舰店',
+  } });
+  await rejected;
+  assert.equal(fixture.collector.currentShop().name, '新的测试旗舰店');
+});
+
+test('Compass recovers a shop request with a lost loadend after 15 seconds and ignores its late response', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info`, startTime: 2 },
+  ]);
+  const lostRequest = queryCompassShop(fixture.pageWindow.XMLHttpRequest, 'stale-private-shop');
+  assert.equal(await fixture.collector.refreshIdentity(), false);
+  fixture.advance(14999);
+  assert.equal(await fixture.collector.refreshIdentity(), false);
+  assert.equal(fixture.pending.length, 1, 'a normal in-flight shop request is not duplicated');
+  fixture.advance(2);
+  const recovered = fixture.collector.refreshIdentity();
+  await recoveryTurn();
+  assert.equal(fixture.pending.length, 2, 'a request whose loadend was lost no longer blocks recovery');
+  fixture.respond(lostRequest, { st: 0, data: { shop_id: 'stale-private-shop' } });
+  assert.equal(fixture.collector.currentShop(), null, 'the expired response cannot resolve the new pending identity');
+  fixture.respond(fixture.pending[1], { st: 0, data: { shop_id: 'current-private-shop' } });
+  await recoveryTurn();
+  assert.equal(fixture.pending.length, 3);
+  fixture.respond(fixture.pending[2], { st: 0, data: {
+    account_id: 'current-private-shop', account_name: '测试旗舰店',
+  } });
+  assert.equal(await recovered, true);
+  assert.equal(fixture.collector.currentShop().name, '测试旗舰店');
+  assert.equal(fixture.collector.panelView().startDisabled, true, 'collection waits for a fresh video query');
+  assert.doesNotMatch([...fixture.store.values()].join('\n'), /stale-private-shop|current-private-shop/);
+});
+
+test('Compass accepts a normally completed pending identity without performing recovery requests', async () => {
+  const host = 'https://compass.jinritemai.com';
+  const fixture = identityRecoveryFixture([
+    { name: `${host}/business_api/home/unify_track`, startTime: 1 },
+    { name: `${host}/ecomauth/loginv1/get_account_info`, startTime: 2 },
+  ]);
+  const shopRequest = queryCompassShop(fixture.pageWindow.XMLHttpRequest, 'current-private-shop');
+  assert.equal(await fixture.collector.refreshIdentity(), false);
+  fixture.advance(14000);
+  const accountRequest = queryCompassAccount(fixture.pageWindow.XMLHttpRequest, 'current-private-shop', '测试旗舰店');
+  fixture.respond(accountRequest, { st: 0, data: {
+    account_id: 'current-private-shop', account_name: '测试旗舰店',
+  } });
+  fixture.respond(shopRequest, { st: 0, data: { shop_id: 'current-private-shop' } });
+  assert.equal(await fixture.collector.refreshIdentity(), true);
+  assert.equal(fixture.pending.length, 2, 'only the page-generated requests were sent');
+  assert.equal(fixture.collector.currentShop().name, '测试旗舰店');
 });

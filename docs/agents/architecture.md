@@ -46,6 +46,31 @@ Preserve this metadata when changing downloads or imports so a downloaded
 file and its sync record do not double-count the same source. Filename times
 are generation times and must not substitute for reporting dates.
 
+## Automatic Account Collection
+
+`videoCollectionAutomation` runs a separate exact-name allowlist for each platform.
+`videoCollectionSiteNavigation` uses the observed account/shop menus and returns to
+the collection page after a full navigation. On other matched pages it only resumes
+an already active, owned queue; it does not install collection hooks there.
+
+Each run freezes the reporting dates. Session ownership and a document lease prevent
+duplicate tabs from advancing the same queue. Verify identity before and after each
+collection, archive the complete canonical snapshot, and only then advance. A failed
+or stopped collection must not advance, including a response that arrives after Stop.
+The `video-collection:automation:<source>:v1` state stores progress and final snapshots,
+never raw account IDs, captured requests or credentials.
+
+When Compass misses its initial identity request, the queue may replay one current-page
+GET observed in Performance entries for the exact same-origin `unify_track` or
+`get_account_info` endpoint. Keep that URL only in memory. Reuse sequence and shop-ID
+validation, reject a changed page header, clear the old list template, and recapture
+the list after identity succeeds. Missing entries or a failed check pause the queue.
+
+Automatic collection does not require the local service. The user can sync all archived
+results later using `syncSnapshot(source, snapshot)`, which freezes each payload rather
+than reading the latest single-page storage slot. Batch Excel downloads preserve the
+same source/period identity metadata used by the calculator's duplicate detection.
+
 ## Request Safety
 
 Preserve captured request fields unless the feature explicitly requires
