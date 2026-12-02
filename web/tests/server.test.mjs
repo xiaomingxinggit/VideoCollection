@@ -76,6 +76,7 @@ test('sync persists only canonical data and downloads the two original detail sh
   const response = await app.post(body);
   assert.equal(response.status, 200);
   const { file } = await response.json();
+  assert.equal(file.source, undefined);
   assert.equal(file.shopName, '测试店铺');
   assert.equal(file.rowCount, 2);
   assert.equal(file.startDate, '2026-11-01');
@@ -96,6 +97,74 @@ test('sync persists only canonical data and downloads the two original detail sh
   assert.deepEqual(provenance.sources, detail.snapshots.map(({ source, scope, startDate, endDate, collectedAt }) => ({ source, scope, startDate, endDate, collectedAt })));
   await app.restart();
   assert.deepEqual((await app.list()).files, [file]);
+});
+
+test('each platform can sync its own shop, period and capture time and download its detail sheet after restart', async (t) => {
+  const app = await fixture(t);
+  const [qianchuan, compass] = payload().snapshots;
+  compass.shop = { key: 'v1:othershop', name: '另一家店铺' };
+  compass.startDate = '2026-10-01';
+  compass.endDate = '2026-10-31';
+  compass.collectedAt = '2026-11-04T06:30:00Z';
+  const cases = [
+    { snapshot: qianchuan, label: '千川', sheet: '千川素材', cell: 'D2', value: 1500.25 },
+    { snapshot: compass, label: '抖店', sheet: '自营视频', cell: 'B2', value: 35000 },
+  ];
+  const files = [];
+  for (const { snapshot, label } of cases) {
+    const response = await app.post({ schemaVersion: 1, snapshots: [snapshot] });
+    assert.equal(response.status, 200);
+    const { file } = await response.json();
+    assert.equal(file.source, snapshot.source);
+    assert.equal(file.shopName, snapshot.shop.name);
+    assert.equal(file.startDate, snapshot.startDate);
+    assert.equal(file.endDate, snapshot.endDate);
+    assert.equal(file.rowCount, 1);
+    assert.match(file.name, new RegExp(`^${snapshot.shop.name}-${label}-\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2}\\.xlsx$`));
+    files.push(file);
+  }
+  assert.notEqual(files[0].id, files[1].id);
+
+  await app.restart();
+  assert.deepEqual(new Map((await app.list()).files.map((file) => [file.id, file])), new Map(files.map((file) => [file.id, file])));
+  for (const [index, { snapshot, sheet, cell, value }] of cases.entries()) {
+    const file = files[index];
+    const detail = await (await fetch(`${app.base}/api/sync/files/${file.id}`)).json();
+    assert.deepEqual(detail.file, file);
+    assert.equal(detail.snapshots.length, 1);
+    assert.equal(detail.snapshots[0].source, snapshot.source);
+    const download = await fetch(`${app.base}/api/sync/files/${file.id}/download`);
+    assert.equal(download.status, 200);
+    const workbook = XLSX.read(await download.arrayBuffer());
+    assert.deepEqual(workbook.SheetNames, [sheet]);
+    assert.equal(workbook.Sheets[sheet][cell].v, value);
+    assert.deepEqual(JSON.parse(workbook.Custprops.VideoCollectionSync).file, file);
+  }
+});
+
+test('independent sync updates the same source, scope and period and keeps distinct identities separate', async (t) => {
+  const app = await fixture(t);
+  const [snapshot] = payload().snapshots;
+  const body = { schemaVersion: 1, snapshots: [snapshot] };
+  const initial = (await (await app.post(body)).json()).file;
+  assert.deepEqual((await (await app.post(body)).json()).file, initial);
+
+  const [replacement] = structuredClone(body.snapshots);
+  replacement.collectedAt = '2026-12-02T07:00:00Z';
+  replacement.rows[0].spendYuan = 2000;
+  const updated = (await (await app.post({ schemaVersion: 1, snapshots: [replacement] })).json()).file;
+  assert.equal(updated.id, initial.id);
+  assert.notEqual(updated.revision, initial.revision);
+  assert.equal((await app.post(body)).status, 409);
+
+  const newPeriod = { ...replacement, startDate: '2026-11-02' };
+  const newScope = { ...replacement, scope: 'v1:otheraccount' };
+  for (const other of [newPeriod, newScope]) {
+    const response = await app.post({ schemaVersion: 1, snapshots: [other] });
+    assert.equal(response.status, 200);
+    assert.notEqual((await response.json()).file.id, initial.id);
+  }
+  assert.equal((await app.list()).files.length, 3);
 });
 
 test('retries are idempotent, new captures replace the same pair, distinct accounts remain separate', async (t) => {
@@ -134,6 +203,17 @@ test('invalid periods, mismatched shops, stale pairs and invalid metrics are rej
     const body = payload();
     change(body);
     assert.equal((await app.post(body)).status, 400);
+  }
+  assert.equal((await app.list()).files.length, 0);
+});
+
+test('independent sync rejects invalid sources and metrics', async (t) => {
+  const app = await fixture(t);
+  const [qianchuan, compass] = payload().snapshots;
+  qianchuan.rows[0].spendYuan = -1;
+  compass.rows[0].watchCount = 2.5;
+  for (const snapshots of [[], [{ ...qianchuan, source: 'unsupported' }], [qianchuan], [compass]]) {
+    assert.equal((await app.post({ schemaVersion: 1, snapshots })).status, 400);
   }
   assert.equal((await app.list()).files.length, 0);
 });

@@ -524,7 +524,7 @@ test('an empty but complete snapshot still counts as collected', () => {
   ]);
 });
 
-test('invalid snapshots are rejected and a new account starts a clean pair', () => {
+test('invalid snapshots are rejected and a new account resets only its own source', () => {
   const isolated = loadWorkbookModule();
   const period = { startDate: '2026-11-01', endDate: '2026-11-25' };
   const qianchuan = {
@@ -541,7 +541,8 @@ test('invalid snapshots are rejected and a new account starts a clean pair', () 
 
   assert.equal(isolated.module.begin('qianchuan', 'advertiser-b', period), true);
   assert.equal(isolated.module.summary().qianchuan, null);
-  assert.equal(isolated.module.summary().compass, null);
+  assert.equal(isolated.module.summary('compass').ready, true);
+  assert.equal(isolated.module.read('compass').rows[0].watchCount, 20001);
   assert.equal(isolated.module.save('qianchuan', {
     ...qianchuan, scope: 'advertiser-b', startDate: '2026-02-30',
   }), false);
@@ -914,7 +915,7 @@ test('unknown shop identities never inherit the other page name', () => {
   assert.equal(isolated.module.downloadCompass(emptySnapshot(null)), '店铺未识别-抖店-2026-12-02_14-30-05.xlsx');
 });
 
-test('sync sends canonical same-period snapshots to localhost without captured credentials', async () => {
+test('sync sends only the requested canonical snapshot to localhost without captured credentials', async () => {
   const requests = [];
   const isolated = loadWorkbookModule({ globals: {
     GM_xmlhttpRequest(request) {
@@ -930,9 +931,6 @@ test('sync sends canonical same-period snapshots to localhost without captured c
     ...emptySnapshot(shop), scope: 'private-advertiser-id',
     rows: [{ promotionType: '推商品', materialId: 'm1', title: '视频 ww', spendYuan: 1000, impressions: 50000 }],
   });
-  isolated.module.save('compass', {
-    ...emptySnapshot(shop), scope: 'private-shop-id', rows: [{ title: '视频 ww', watchCount: 60000 }],
-  });
   const key = isolated.module.storageKeys.qianchuan;
   const stored = JSON.parse(isolated.store.get(key));
   stored.cookies = 'private-cookie';
@@ -940,7 +938,7 @@ test('sync sends canonical same-period snapshots to localhost without captured c
   stored.rows[0].signedUrl = 'https://example.test/?a_bogus=private-signature';
   isolated.store.set(key, JSON.stringify(stored));
 
-  const file = await isolated.module.syncCombined();
+  const file = await isolated.module.syncSource('qianchuan');
   assert.equal(file.id, 'file-1');
   assert.equal(requests.length, 2);
   assert.equal(requests[0].url, 'http://127.0.0.1:4177/api/sync/connection');
@@ -954,60 +952,75 @@ test('sync sends canonical same-period snapshots to localhost without captured c
   assert.equal(requests[1].headers['X-Video-Collection-Token'], 'local-test-token');
   const payload = JSON.parse(requests[1].data);
   assert.equal(payload.schemaVersion, 1);
-  assert.equal(payload.snapshots.length, 2);
+  assert.equal(payload.snapshots.length, 1);
+  assert.equal(payload.snapshots[0].source, 'qianchuan');
   assert.equal(payload.snapshots[0].startDate, '2026-11-01');
   assert.equal(payload.snapshots[0].shop.name, '测试店铺');
   assert.equal(payload.snapshots[0].rows[0].spendYuan, 1000);
-  assert.equal(payload.snapshots[1].rows[0].watchCount, 60000);
   assert.match(payload.snapshots[0].scope, /^v1:/);
   assert.doesNotMatch(requests[1].data, /private-|signedUrl|cookies|token/);
   assert.equal(isolated.downloads.length, 0);
 });
 
-test('sync rejects unpaired, mismatched-period, stale, and different-shop snapshots before sending', async () => {
+test('sync rejects an uncollected source even if the other source is ready', async () => {
   let requestCount = 0;
   const isolated = loadWorkbookModule({ globals: { GM_xmlhttpRequest() { requestCount += 1; } } });
-  await assert.rejects(isolated.module.syncCombined(), /两个页面采集完成/);
+  await assert.rejects(isolated.module.syncSource('qianchuan'), /采集/);
   const shop = isolated.module.rememberShop('shop-one', '店铺一');
   isolated.module.save('qianchuan', emptySnapshot(shop));
-  isolated.module.save('compass', { ...emptySnapshot(shop), endDate: '2026-11-24' });
-  await assert.rejects(isolated.module.syncCombined(), /日期不一致/);
-  isolated.module.save('compass', emptySnapshot(shop));
-  const key = isolated.module.storageKeys.compass;
-  const stored = JSON.parse(isolated.store.get(key));
-  stored.collectedAt = '2026-11-29T06:30:05Z';
-  isolated.store.set(key, JSON.stringify(stored));
-  await assert.rejects(isolated.module.syncCombined(), /24 小时/);
-  isolated.module.save('compass', emptySnapshot(isolated.module.rememberShop('shop-two', '店铺二')));
-  await assert.rejects(isolated.module.syncCombined(), /店铺不同/);
+  assert.equal(isolated.module.summary('qianchuan').ready, true);
+  assert.equal(isolated.module.summary('compass').ready, false);
+  await assert.rejects(isolated.module.syncSource('compass'), /采集/);
   assert.equal(requestCount, 0);
 });
 
-test('sync shares an in-flight request and retries after transport or server failure', async () => {
+test('sync runs each source independently and retries after transport or server failure', async () => {
   const requests = [];
   const isolated = loadWorkbookModule({ globals: {
     GM_xmlhttpRequest(request) { requests.push(request); return { abort() {} }; },
   } });
-  isolated.module.save('qianchuan', emptySnapshot(null));
-  isolated.module.save('compass', emptySnapshot(null));
-  const first = isolated.module.syncCombined();
-  const duplicate = isolated.module.syncCombined();
-  assert.equal(requests.length, 1);
+  const shop = isolated.module.rememberShop('shop-one', '店铺一');
+  const otherShop = isolated.module.rememberShop('shop-two', '店铺二');
+  isolated.module.save('qianchuan', emptySnapshot(shop));
+  isolated.module.save('compass', {
+    ...emptySnapshot(otherShop), startDate: '2026-10-01', endDate: '2026-10-31',
+    rows: [{ title: '视频 ww', watchCount: 60000 }],
+  });
+  const key = isolated.module.storageKeys.compass;
+  const stored = JSON.parse(isolated.store.get(key));
+  stored.collectedAt = '2026-11-29T06:30:05Z';
+  isolated.store.set(key, JSON.stringify(stored));
+
+  const first = isolated.module.syncSource('qianchuan');
+  const duplicate = isolated.module.syncSource('qianchuan');
+  const compassSync = isolated.module.syncSource('compass');
+  assert.equal(requests.length, 2);
   requests[0].onerror();
   await assert.rejects(first, /无法连接本地服务/);
   await assert.rejects(duplicate, /无法连接本地服务/);
 
-  const retry = isolated.module.syncCombined();
-  assert.equal(requests.length, 2);
   requests[1].onload({ status: 200, responseText: '{"token":"test-token"}' });
   await Promise.resolve();
-  requests[2].onload({ status: 422, responseText: '{"error":"统计期间不一致"}' });
-  await assert.rejects(retry, /统计期间不一致/);
+  const compassPayload = JSON.parse(requests[2].data);
+  assert.equal(compassPayload.snapshots.length, 1);
+  assert.equal(compassPayload.snapshots[0].source, 'compass');
+  assert.equal(compassPayload.snapshots[0].shop.name, '店铺二');
+  assert.equal(compassPayload.snapshots[0].startDate, '2026-10-01');
+  assert.equal(compassPayload.snapshots[0].rows[0].watchCount, 60000);
+  requests[2].onload({ status: 200, responseText: '{"file":{"id":"compass-file","name":"抖店.xlsx"}}' });
+  assert.equal((await compassSync).id, 'compass-file');
 
-  const success = isolated.module.syncCombined();
+  const retry = isolated.module.syncSource('qianchuan');
   requests[3].onload({ status: 200, responseText: '{"token":"new-token"}' });
   await Promise.resolve();
-  requests[4].onload({ status: 200, responseText: '{"file":{"id":"same-file","name":"测试文件.xlsx"}}' });
+  requests[4].onload({ status: 422, responseText: '{"error":"视频标题无效，请重新采集。"}' });
+  await assert.rejects(retry, /视频标题无效/);
+
+  const success = isolated.module.syncSource('qianchuan');
+  requests[5].onload({ status: 200, responseText: '{"token":"new-token"}' });
+  await Promise.resolve();
+  assert.equal(JSON.parse(requests[6].data).snapshots[0].source, 'qianchuan');
+  requests[6].onload({ status: 200, responseText: '{"file":{"id":"same-file","name":"测试文件.xlsx"}}' });
   assert.equal((await success).id, 'same-file');
 });
 
@@ -1015,18 +1028,55 @@ test('sync timeout aborts the request even when the manager fetch mode ignores i
   let onTimeout;
   let aborts = 0;
   let cleared = 0;
+  const requests = [];
   const isolated = loadWorkbookModule({ globals: {
     setTimeout(callback, ms) { assert.equal(ms, 20000); onTimeout = callback; return 1; },
     clearTimeout() { cleared += 1; },
-    GM_xmlhttpRequest() { return { abort() { aborts += 1; } }; },
+    GM_xmlhttpRequest(request) {
+      requests.push(request);
+      return { abort() { aborts += 1; } };
+    },
   } });
   isolated.module.save('qianchuan', emptySnapshot(null));
-  isolated.module.save('compass', emptySnapshot(null));
-  const pending = isolated.module.syncCombined();
+  const pending = isolated.module.syncSource('qianchuan');
   onTimeout();
   await assert.rejects(pending, /同步超时/);
   assert.equal(aborts, 1);
   assert.equal(cleared, 1);
+
+  const retry = isolated.module.syncSource('qianchuan');
+  requests[1].onload({ status: 200, responseText: '{"token":"test-token"}' });
+  await Promise.resolve();
+  requests[2].onload({ status: 200, responseText: '{"file":{"id":"qianchuan-file","name":"千川.xlsx"}}' });
+  assert.equal((await retry).id, 'qianchuan-file');
+});
+
+test('each panel enables sync for its own saved snapshot', () => {
+  const isolated = loadWorkbookModule();
+  const globals = storageGlobals(isolated.store);
+  const qianchuanPanel = loadQianchuanModule(globals);
+  const compassPanel = loadCompassModule({ globals });
+  const qianchuanSnapshot = emptySnapshot(isolated.module.rememberShop('shop-a', '店铺一'));
+  const compassSnapshot = {
+    ...emptySnapshot(isolated.module.rememberShop('shop-b', '店铺二')),
+    startDate: '2026-10-01', endDate: '2026-10-31',
+  };
+  assert.equal(qianchuanPanel.panelView().syncDisabled, true);
+  assert.equal(compassPanel.panelView().syncDisabled, true);
+
+  assert.equal(isolated.module.save('compass', compassSnapshot), true);
+  const compassView = compassPanel.panelView();
+  assert.equal(qianchuanPanel.panelView().syncDisabled, true);
+  assert.equal(compassView.syncDisabled, false);
+  assert.deepEqual(Array.from(compassView.workbookItems, item => item.state), ['waiting', 'done']);
+
+  assert.equal(isolated.module.save('qianchuan', qianchuanSnapshot), true);
+  assert.equal(compassPanel.panelView().syncDisabled, false);
+  assert.equal(qianchuanPanel.panelView().syncDisabled, false);
+
+  assert.equal(isolated.module.begin('compass', compassSnapshot.scope, compassSnapshot), true);
+  assert.equal(qianchuanPanel.panelView().syncDisabled, false);
+  assert.equal(compassPanel.panelView().syncDisabled, true);
 });
 
 test('shared sync button reports progress and success, then permits retry after an error', async () => {

@@ -25,23 +25,22 @@ Vite. Its Node HTTP service (`web/server/sync-server.mjs`) listens only on
 production entry is `npm run build` followed by `npm run server` in `web/`.
 Keep the userscript's existing Vue/Element Plus panels separate from this app.
 
-The panel's combined action calls `videoCollectionWorkbook.syncCombined()`
-through `syncFiles`; single-page Excel export remains local. Sync sends only
-canonical completed snapshots: final rows, hashed source/shop identities,
-verified names, collection times, and the actual reporting dates. The server
-validates the pair, strips unrelated fields, requires a connection token, and
-checks Host/Origin without granting commerce pages browser CORS access.
+Each panel calls `videoCollectionWorkbook.syncSource(source)` through
+`syncFiles`. Sync sends the current source's completed snapshot with final rows,
+hashed source/shop identities, verified names, collection time and reporting dates.
+The server validates each snapshot, strips unrelated fields, requires a connection
+token, and checks Host/Origin without granting commerce pages browser CORS access.
 Never include captured request headers, cookies, signatures, or URLs.
 
 Sync records are atomically persisted in the ignored `web/.sync-data/`
-directory. The source pair and reporting period define a record; retries are
-idempotent and newer captures update it. `VIDEO_COLLECTION_DATA_DIR` overrides
+directory. Platform, source identity and reporting period define a record.
+Retries are idempotent and newer captures update it. `VIDEO_COLLECTION_DATA_DIR` overrides
 the directory for isolated synthetic verification. The calculator's Sync Files
 dialog lets users choose records for one period; receiving a record does not
 automatically add it to the current calculation. Ordinary local uploads stay
 in browser memory.
 
-Downloaded sync workbooks retain the two original detail sheets and include
+Downloaded sync workbooks retain the original detail sheet for each source and include
 `Custprops.VideoCollectionSync` with source identities and reporting dates.
 Preserve this metadata when changing downloads or imports so a downloaded
 file and its sync record do not double-count the same source. Filename times

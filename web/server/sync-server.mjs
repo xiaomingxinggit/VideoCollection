@@ -7,7 +7,8 @@ import * as XLSX from 'xlsx';
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const maxBodyBytes = 30 * 1024 * 1024;
-const sourceNames = ['qianchuan', 'compass'];
+const sourceLabels = { qianchuan: '千川', compass: '抖店' };
+const sourceNames = Object.keys(sourceLabels);
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -17,13 +18,15 @@ const validText = (value, max = 10000) => typeof value === 'string' && value.len
 const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 
 export function normalizePayload(value) {
-  if (value?.schemaVersion !== 1 || !Array.isArray(value.snapshots) || value.snapshots.length !== 2) {
+  if (value?.schemaVersion !== 1 || !Array.isArray(value.snapshots)
+    || value.snapshots.length < 1 || value.snapshots.length > 2) {
     throw fail('同步数据格式无效，请更新油猴脚本后重试。');
   }
-  const snapshots = sourceNames.map((source) => {
+  const sources = value.snapshots.length === 1 ? [value.snapshots[0]?.source] : sourceNames;
+  const snapshots = sources.map((source) => {
     const matching = value.snapshots.filter((item) => item?.source === source);
     const item = matching[0];
-    if (matching.length !== 1 || item.schemaVersion !== 1 || item.complete !== true
+    if (!sourceNames.includes(source) || matching.length !== 1 || item.schemaVersion !== 1 || item.complete !== true
       || !validKey(item.scope) || !validDate(item.startDate) || !validDate(item.endDate)
       || item.startDate > item.endDate || typeof item.collectedAt !== 'string'
       || !Number.isFinite(Date.parse(item.collectedAt)) || !validCount(item.scanned)
@@ -56,6 +59,7 @@ export function normalizePayload(value) {
       collectedAt: new Date(item.collectedAt).toISOString(), scanned: item.scanned, rows,
     };
   });
+  if (snapshots.length === 1) return snapshots;
   const [qianchuan, compass] = snapshots;
   if (qianchuan.startDate !== compass.startDate || qianchuan.endDate !== compass.endDate) {
     throw fail('两个平台的统计期间不同，请使用相同日期重新采集。');
@@ -69,7 +73,7 @@ export function normalizePayload(value) {
   return snapshots;
 }
 
-function fileName(shopName, receivedAt) {
+function fileName(shopName, receivedAt, source) {
   const safeName = Array.from(shopName.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_'))
     .slice(0, 80).join('').replace(/[. ]+$/g, '') || '店铺未识别';
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -77,7 +81,8 @@ function fileName(shopName, receivedAt) {
     day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
   }).formatToParts(new Date(receivedAt));
   const date = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${safeName}-抖店+千川-${date.year}-${date.month}-${date.day}_${date.hour}-${date.minute}-${date.second}.xlsx`;
+  const label = sourceLabels[source] ?? '抖店+千川';
+  return `${safeName}-${label}-${date.year}-${date.month}-${date.day}_${date.hour}-${date.minute}-${date.second}.xlsx`;
 }
 
 function workbookBytes({ file, snapshots }) {
@@ -146,14 +151,20 @@ export async function createSyncServer({
     if (previous && snapshots.some((item, index) => Date.parse(item.collectedAt) < Date.parse(previous.snapshots[index].collectedAt))) {
       throw fail('已有更新的采集结果，请重新采集后同步。', 409);
     }
-    const [qianchuan, compass] = snapshots;
-    const shopName = qianchuan.shop?.key && qianchuan.shop.key === compass.shop?.key
-      ? qianchuan.shop.name || compass.shop.name || '店铺未识别' : '店铺未识别';
+    const [first, second] = snapshots;
+    const source = second ? undefined : first.source;
+    let shopName = first.shop?.name;
+    if (second) {
+      shopName = first.shop?.key && first.shop.key === second.shop?.key
+        ? first.shop.name || second.shop.name : '';
+    }
+    shopName ||= '店铺未识别';
     const receivedAt = new Date().toISOString();
     const file = {
-      id, name: fileName(shopName, receivedAt), shopName, startDate: qianchuan.startDate,
-      endDate: qianchuan.endDate, receivedAt, rowCount: snapshots.reduce((sum, item) => sum + item.rows.length, 0), revision,
+      id, name: fileName(shopName, receivedAt, source), shopName, startDate: first.startDate,
+      endDate: first.endDate, receivedAt, rowCount: snapshots.reduce((sum, item) => sum + item.rows.length, 0), revision,
     };
+    if (source) file.source = source;
     const record = { file, snapshots };
     const target = join(dataDir, `${id}.json`);
     const temporary = join(dataDir, `${id}.tmp`);

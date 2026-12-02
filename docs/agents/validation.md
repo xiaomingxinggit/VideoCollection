@@ -28,11 +28,11 @@ descending scan; its CSV contains only `标题` and `观看次数`.
 Check both `SUN` and `Dark` themes at desktop and narrow widths. Theme changes,
 panel dragging, and date controls must not alter request-capture behavior.
 
-Verify the Sync button stays disabled until both page snapshots are complete,
-use the same dates, belong to compatible shops, and were collected within
-24 hours of each other. Single-page Excel remains independently downloadable.
-The shared `syncFiles` callback calls `syncCombined()`; the old combined
-download function is no longer the panel's action.
+Verify each Sync button becomes enabled after its own snapshot is complete.
+The shared `syncFiles` callback calls `syncSource(source)` to send the current
+page's snapshot. Verify that the other page's status, shop, dates and collection
+time do not affect this action, and that a new collection only clears its own
+snapshot. Single-page Excel remains independently downloadable.
 
 Report which checks ran and their results. State when browser verification
 was not performed; do not present automated tests as browser evidence.
@@ -53,7 +53,7 @@ received time in `Asia/Shanghai`; that time is also not the reporting period.
 
 Start `npm run dev` in `web/`, install the current userscript, and reload both
 target pages. Check manager permission for `GM_xmlhttpRequest` to
-`127.0.0.1`, then send a completed pair using Sync. Confirm in-progress,
+`127.0.0.1`, then send a completed snapshot from each page independently using Sync. Confirm in-progress,
 success, disconnected-service, timeout, and retry feedback without changing
 the collection state. Do not record the connection token or request secrets.
 

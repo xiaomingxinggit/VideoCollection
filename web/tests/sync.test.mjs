@@ -78,3 +78,63 @@ test('downloaded sync workbooks retain their source identities when uploaded aga
   assert.equal(result.videos[0].spend, 1500);
   assert.equal(result.videos[0].impressions, 40000);
 });
+
+function singleSourceDownload(file, source, sheetName, cells) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells), sheetName);
+  if (source) {
+    book.Custprops = {
+      VideoCollectionSync: JSON.stringify({ schemaVersion: 1, file, sources: [source] })
+        .replace(/[\u007f-\uffff]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0')),
+    };
+  }
+  return XLSX.write(book, { type: 'array', bookType: 'xlsx' });
+}
+
+test('single-source sync and XLSX re-import share identity with the matching source of legacy pairs', () => {
+  const examples = [{
+    source: 'qianchuan', label: '千川', sheetName: '千川素材', scope: 'v1:account1',
+    row: { title: '视频 ww', promotionType: '推商品', materialId: '001', spendYuan: 1800, impressions: 25000 },
+    cells: [['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'], ['推商品', '001', '视频 ww', 1800, 25000]],
+  }, {
+    source: 'compass', label: '抖店', sheetName: '自营视频', scope: 'v1:shop1',
+    row: { title: '视频 ww', watchCount: 50000 },
+    cells: [['标题', '观看次数'], ['视频 ww', 50000]],
+  }];
+  for (const [index, example] of examples.entries()) {
+    const { source, label, scope, sheetName } = example;
+    const file = {
+      id: String(index + 1).repeat(64), name: `测试店铺-${label}-2026-12-01_17-00-00.xlsx`, source,
+      shopName: '测试店铺', startDate: '2026-11-01', endDate: '2026-11-30',
+      receivedAt: '2026-12-01T09:00:00Z', rowCount: 1, revision: 'updated',
+    };
+    const provenance = { source, scope, startDate: file.startDate, endDate: file.endDate, collectedAt: file.receivedAt };
+    const original = syncImport(file, [{ ...provenance, rows: [example.row] }], detectMarker);
+    const buffer = singleSourceDownload(file, provenance, sheetName, example.cells);
+    const imported = syncedWorkbook(buffer, parseUpload(buffer, file.name));
+    assert.deepEqual(imported, original);
+    assert.equal(imported.sourceLabel, `油猴同步 ${label}`);
+    const sources = calculationSources(combineImports([record(), original], [imported]));
+    assert.equal(sources.length, 2);
+    const [video] = compute(sources, { douyinDuplicate: 'max' }).videos;
+    assert.equal(video.spend, source === 'qianchuan' ? 1800 : 1500);
+    assert.equal(video.impressions, source === 'compass' ? 50000 : 40000);
+  }
+});
+
+test('an empty synced single sheet re-imports while an ordinary empty file and mismatched provenance are rejected', () => {
+  const file = {
+    id: 'f'.repeat(64), name: '测试店铺-抖店-2026-12-01_16-00-00.xlsx', source: 'compass',
+    shopName: '测试店铺', startDate: '2026-11-01', endDate: '2026-11-30',
+    receivedAt: '2026-12-01T08:00:00Z', rowCount: 0, revision: 'empty',
+  };
+  const provenance = { source: file.source, scope: 'v1:shop1', startDate: file.startDate, endDate: file.endDate, collectedAt: file.receivedAt };
+  const cells = [['标题', '观看次数']];
+  const empty = singleSourceDownload(file, provenance, '自营视频', cells);
+  assert.deepEqual(syncedWorkbook(empty, parseUpload(empty, file.name)), syncImport(file, [{ ...provenance, rows: [] }], detectMarker));
+
+  const ordinary = singleSourceDownload(file, null, '自营视频', cells);
+  assert.throws(() => parseUpload(ordinary, file.name), /明细表没有可计算的数据行/);
+  const mismatched = singleSourceDownload(file, { ...provenance, source: 'qianchuan' }, '自营视频', cells);
+  assert.throws(() => syncedWorkbook(mismatched, parseUpload(mismatched, file.name)), /同步文件的来源信息不完整/);
+});

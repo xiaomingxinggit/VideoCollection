@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { detectMarker } from './domain';
-import { combineImports, syncImport, syncRequest, type ImportedFile, type SyncFileSummary, type SyncSnapshot } from './sync';
+import { combineImports, syncImport, syncRequest, syncSourceLabel, type ImportedFile, type SyncFileSummary, type SyncSnapshot } from './sync';
 
 export function useSyncFiles() {
   const [items, setItems] = useState<SyncFileSummary[]>([]);
@@ -90,7 +90,7 @@ export function SyncFiles({ remote, uploads, onImport, onBusy }: {
         const imported = isImported(file);
         const updated = !imported && uploads.some(upload => upload.id === `sync:${file.id}`);
         return <li key={file.id} className={isSelected(file) ? 'is-selected' : ''}>
-          <label className="sync-file-choice"><input type="checkbox" checked={isSelected(file)} disabled={busy} onChange={event => { const checked = event.target.checked; setSelection(current => ({ ...current, [file.id]: checked })); setConfirmedPeriod(''); setError(''); }}/><span className="sync-file-info"><span className="sync-file-name" title={file.name}>{file.shopName || '店铺未识别'}{imported && <small>已加入</small>}{updated && <small>可更新</small>}</span><span className="sync-file-meta">{file.startDate} 至 {file.endDate}</span><span className="sync-file-meta">抖店 + 千川 / {file.rowCount.toLocaleString('zh-CN')} 条明细</span><time className="sync-file-meta" dateTime={file.receivedAt}>同步于 {new Date(file.receivedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</time></span></label>
+          <label className="sync-file-choice"><input type="checkbox" checked={isSelected(file)} disabled={busy} onChange={event => { const checked = event.target.checked; setSelection(current => ({ ...current, [file.id]: checked })); setConfirmedPeriod(''); setError(''); }}/><span className="sync-file-info"><span className="sync-file-name" title={file.name}>{file.shopName || '店铺未识别'}{imported && <small>已加入</small>}{updated && <small>可更新</small>}</span><span className="sync-file-meta">{file.startDate} 至 {file.endDate}</span><span className="sync-file-meta">{syncSourceLabel(file.source)} {file.rowCount.toLocaleString('zh-CN')} 条明细</span><time className="sync-file-meta" dateTime={file.receivedAt}>同步于 {new Date(file.receivedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}</time></span></label>
           <a className="button ghost sync-download" href={`/api/sync/files/${encodeURIComponent(file.id)}/download`} download={file.name} aria-label={`下载 ${file.name}`}>下载</a>
         </li>;
       })}</ul>

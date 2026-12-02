@@ -1,6 +1,9 @@
 import * as XLSX from 'xlsx';
 import type { ParsedUpload, SourceFile } from './domain';
 
+const syncSourceNames = { qianchuan: '千川', compass: '抖店' };
+type SyncSource = keyof typeof syncSourceNames;
+
 export interface SyncFileSummary {
   id: string;
   name: string;
@@ -10,10 +13,11 @@ export interface SyncFileSummary {
   receivedAt: string;
   rowCount: number;
   revision: string;
+  source?: SyncSource;
 }
 
 export interface SyncSnapshot {
-  source: 'qianchuan' | 'compass';
+  source: SyncSource;
   scope: string;
   startDate: string;
   endDate: string;
@@ -31,10 +35,14 @@ export interface ImportedFile {
   sources: (SourceFile & { collectedAt?: string; receivedAt?: string })[];
 }
 
+export function syncSourceLabel(source?: SyncSource): string {
+  return source === undefined ? '抖店 + 千川' : syncSourceNames[source];
+}
+
 export function syncImport(file: SyncFileSummary, snapshots: SyncSnapshot[], marker: (title: string) => string): ImportedFile {
   return {
     id: `sync:${file.id}`, name: file.name, shopName: file.shopName,
-    sourceLabel: '油猴同步 / 抖店+千川', revision: file.revision,
+    sourceLabel: `油猴同步 ${syncSourceLabel(file.source)}`, revision: file.revision,
     sources: snapshots.map(snapshot => ({
       id: `sync:${snapshot.source}:${snapshot.scope}:${snapshot.startDate}_${snapshot.endDate}`,
       name: file.name,
@@ -72,14 +80,19 @@ export function syncedWorkbook(buffer: ArrayBuffer, parsed: ParsedUpload): Impor
   try { metadata = JSON.parse(String(value)); }
   catch { throw new Error('同步文件的来源信息损坏，请重新下载。'); }
   const file = metadata?.file as SyncFileSummary;
-  const sources = metadata?.sources as SyncSnapshot[];
+  const sources = metadata?.sources as Omit<SyncSnapshot, 'rows'>[];
+  const expectedSources: SyncSource[] = file?.source === undefined ? ['qianchuan', 'compass'] : [file.source];
+  const parsedSources = parsed.sheets.map(sheet => sheet.platform === 'qianchuan' ? 'qianchuan' : 'compass');
   if (metadata?.schemaVersion !== 1 || !file || !/^[a-f0-9]{64}$/.test(file.id)
     || typeof file.revision !== 'string' || !Number.isFinite(Date.parse(file.receivedAt))
-    || !Array.isArray(sources) || sources.length !== parsed.sheets.length
-    || !['qianchuan', 'compass'].every(source => sources.filter(item => item.source === source).length === 1)) {
+    || !Array.isArray(sources) || sources.length !== expectedSources.length || parsedSources.length !== expectedSources.length
+    || !expectedSources.every(source => parsedSources.includes(source) && sources.filter(item => item?.source === source).length === 1)) {
     throw new Error('同步文件的来源信息不完整，请重新下载。');
   }
-  const result: ImportedFile = { id: `sync:${file.id}`, revision: file.revision, name: file.name, shopName: file.shopName, sourceLabel: '油猴同步 / 抖店+千川', sources: [] };
+  const result: ImportedFile = {
+    id: `sync:${file.id}`, revision: file.revision, name: file.name, shopName: file.shopName,
+    sourceLabel: `油猴同步 ${syncSourceLabel(file.source)}`, sources: [],
+  };
   result.sources = parsed.sheets.map(sheet => {
     const source = sources.find(item => item.source === (sheet.platform === 'qianchuan' ? 'qianchuan' : 'compass'))!;
     if (!/^v1:[a-z0-9]+$/.test(source.scope) || !Number.isFinite(Date.parse(source.collectedAt))

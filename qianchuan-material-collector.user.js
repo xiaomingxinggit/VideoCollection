@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.7.16
+// @version      1.7.17
 // @description  采集千川素材与抖店自营视频，支持单页 Excel 导出与本地计算页面同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -45,7 +45,7 @@ const videoCollectionWorkbook = (() => {
   const maxPairAgeMs = 24 * 60 * 60 * 1000;
   const shopStorageKey = 'video-collection:shops:v1';
   const syncOrigin = 'http://127.0.0.1:4177';
-  let pendingSync = null;
+  const pendingSync = new Map();
 
   function normalizeShop(shop) {
     if (!shop || !/^v1:[a-z0-9]+$/.test(shop.key) || typeof shop.name !== 'string') return null;
@@ -186,12 +186,6 @@ const videoCollectionWorkbook = (() => {
   function begin(source, scope, period) {
     if (!storageKeys[source] || typeof scope !== 'string' || !scope
       || !isDate(period?.startDate) || !isDate(period?.endDate)) return false;
-    const otherSource = source === 'qianchuan' ? 'compass' : 'qianchuan';
-    const current = read(source);
-    const other = read(otherSource);
-    const scopeChanged = current && current.scope !== scopeFingerprint(scope);
-    const periodChanged = other && (other.startDate !== period.startDate || other.endDate !== period.endDate);
-    if (scopeChanged || periodChanged || summary().ready) invalidate(otherSource);
     invalidate(source);
     return true;
   }
@@ -248,9 +242,18 @@ const videoCollectionWorkbook = (() => {
     };
   }
 
-  function summary() {
+  function summary(source) {
     const qianchuan = read('qianchuan');
     const compass = read('compass');
+    const items = [statusItem('qianchuan', qianchuan), statusItem('compass', compass)];
+    if (source) {
+      const ready = Boolean(source === 'qianchuan' ? qianchuan : compass);
+      return {
+        ready,
+        items,
+        message: ready ? '本页采集完成，可以同步。' : '本页采集完成后可同步到计算页面。',
+      };
+    }
     const complete = Boolean(qianchuan && compass);
     const samePeriod = complete && qianchuan.startDate === compass.startDate
       && qianchuan.endDate === compass.endDate;
@@ -260,13 +263,13 @@ const videoCollectionWorkbook = (() => {
     const sameShop = complete && qianchuan.shop?.key && compass.shop?.key
       ? qianchuan.shop.key === compass.shop.key : null;
     const ready = complete && samePeriod && closeInTime && sameShop !== false;
-    let message = '两个页面采集完成后可同步到计算页面。';
+    let message = '两个页面采集完成后可导出总 Excel。';
     if (sameShop === false) message = '两个页面采集的店铺不同，请切换到同一店铺后重新采集。';
     else if (complete && !samePeriod) message = '两个页面的采集日期不一致，请用相同日期重新采集。';
     else if (complete && !closeInTime) message = '两个页面的采集时间相隔超过 24 小时，请重新采集。';
     else if (ready) message = sameShop
-      ? '同一店铺的两个页面已采集，可以同步。'
-      : '两个页面已采集，请确认属于同一店铺后同步。';
+      ? '同一店铺的两个页面已采集，可以导出总 Excel。'
+      : '两个页面已采集，请确认属于同一店铺后导出。';
     return {
       qianchuan,
       compass,
@@ -275,7 +278,7 @@ const videoCollectionWorkbook = (() => {
       shop: sameShop ? resolveShop(qianchuan.shop) : null,
       message,
       period: ready ? { startDate: qianchuan.startDate, endDate: qianchuan.endDate } : null,
-      items: [statusItem('qianchuan', qianchuan), statusItem('compass', compass)],
+      items,
     };
   }
 
@@ -412,7 +415,7 @@ const videoCollectionWorkbook = (() => {
             }
             finish(null, result);
           },
-          onerror: () => finish(new Error('无法连接本地服务，请在项目 web 目录运行 npm run dev 后重试。')),
+          onerror: () => finish(new Error('无法连接本地服务，请打开计算程序后重试。')),
           ontimeout: () => finish(timeoutError()),
           onabort: () => finish(new Error('同步已中断，请重试。')),
         });
@@ -422,11 +425,11 @@ const videoCollectionWorkbook = (() => {
     });
   }
 
-  async function syncCombined() {
-    if (pendingSync) return pendingSync;
-    const state = summary();
-    if (!state.ready) throw new Error(state.message);
-    const snapshots = [state.qianchuan, state.compass].map((snapshot) => ({
+  async function syncSource(source) {
+    if (pendingSync.has(source)) return pendingSync.get(source);
+    const snapshot = read(source);
+    if (!snapshot) throw new Error('本页采集完成后可同步到计算页面。');
+    const payload = {
       schemaVersion,
       source: snapshot.source,
       complete: true,
@@ -437,8 +440,8 @@ const videoCollectionWorkbook = (() => {
       collectedAt: snapshot.collectedAt,
       scanned: snapshot.scanned,
       rows: canonicalRows(snapshot.source, snapshot.rows),
-    }));
-    pendingSync = (async () => {
+    };
+    const request = (async () => {
       const connection = await requestSync('/api/sync/connection');
       if (typeof connection?.token !== 'string' || !connection.token) {
         throw new Error('无法连接同步服务，请重新启动本地服务后重试。');
@@ -449,17 +452,18 @@ const videoCollectionWorkbook = (() => {
           'Content-Type': 'application/json',
           'X-Video-Collection-Token': connection.token,
         },
-        data: JSON.stringify({ schemaVersion, snapshots }),
+        data: JSON.stringify({ schemaVersion, snapshots: [payload] }),
       });
       if (!result?.file?.id || !result.file.name) {
         throw new Error('未收到文件确认，请重试同步。');
       }
       return result.file;
     })();
+    pendingSync.set(source, request);
     try {
-      return await pendingSync;
+      return await request;
     } finally {
-      pendingSync = null;
+      pendingSync.delete(source);
     }
   }
 
@@ -489,7 +493,7 @@ const videoCollectionWorkbook = (() => {
 
   return {
     begin, buildCompassWorkbook, buildQianchuanWorkbook, buildWorkbook,
-    downloadCombined, downloadCompass, downloadQianchuan, syncCombined, invalidate, read, save, storageKeys,
+    downloadCombined, downloadCompass, downloadQianchuan, syncSource, invalidate, read, save, storageKeys,
     rememberShop, resolveShop, shopIdentity, shopStorageKey, subscribe, summary, unsubscribe,
   };
 })();
@@ -1383,9 +1387,9 @@ const videoCollectionLiquidUi = (() => {
               </div>
             </section>
 
-            <section class="vc-card" aria-label="汇总进度">
+            <section class="vc-card" aria-label="采集状态">
               <div class="vc-card-head">
-                <span class="vc-card-title">汇总进度</span>
+                <span class="vc-card-title">采集状态</span>
                 <span class="vc-card-hint" role="status">{{ workbookError || syncMessage || view.workbookStatus }}</span>
               </div>
               <div class="vc-workbook-grid">
@@ -1642,7 +1646,7 @@ const videoCollectionLiquidUi = (() => {
             return { state: 'collecting', title: progressText || '正在采集中...', desc: v.status };
           }
           if (!v.syncDisabled) {
-            return { state: 'done', title: '全部采集完成', desc: v.workbookStatus || v.status };
+            return { state: 'done', title: '本页采集完成', desc: v.workbookStatus || v.status };
           }
           if (!v.downloadDisabled) {
             return { state: 'done', title: progressText || '当前页面采集完成', desc: v.status };
@@ -2452,7 +2456,7 @@ const videoCollectionLiquidUi = (() => {
       run.activeMode = null;
       if (run.phase === 'complete') {
         run.storageError = videoCollectionWorkbook.save('qianchuan', workbookSnapshot(run))
-          ? '' : '采集完成，但总表数据保存失败，请刷新页面后重新采集。';
+          ? '' : '采集完成，但同步数据保存失败，请刷新页面后重新采集。';
       }
       syncAutomaticPeriod();
       updatePanel();
@@ -2542,7 +2546,7 @@ const videoCollectionLiquidUi = (() => {
     const complete = run?.phase === 'complete';
     const differentScopes = list.filter((item) => item && !samePeriod(item, run ?? selectedPeriod));
     const totals = summarize(run);
-    const workbookState = videoCollectionWorkbook.summary();
+    const workbookState = videoCollectionWorkbook.summary('qianchuan');
     let status = '';
     if (dateError) status = dateError;
     else if (running) status = run.pauseRequested ? '正在暂停' : '正在逐页采集，请保持页面打开。';
@@ -2653,7 +2657,7 @@ const videoCollectionLiquidUi = (() => {
           videoCollectionWorkbook.downloadQianchuan(workbookSnapshot(batch));
         }
       },
-      syncFiles: () => videoCollectionWorkbook.syncCombined(),
+      syncFiles: () => videoCollectionWorkbook.syncSource('qianchuan'),
       subscribe: (callback) => videoCollectionWorkbook.subscribe(callback),
       unsubscribe: (listeners) => videoCollectionWorkbook.unsubscribe(listeners),
     });
@@ -3183,7 +3187,7 @@ const videoCollectionLiquidUi = (() => {
       run.phase = !run.restartRequired && run.complete ? 'complete' : 'paused';
       if (run.phase === 'complete') {
         run.storageError = videoCollectionWorkbook.save('compass', workbookSnapshot(run))
-          ? '' : '采集完成，但总表数据保存失败，请刷新页面后重新采集。';
+          ? '' : '采集完成，但同步数据保存失败，请刷新页面后重新采集。';
       }
       syncAutomaticPeriod();
       updatePanel();
@@ -3249,7 +3253,7 @@ const videoCollectionLiquidUi = (() => {
     const running = run?.phase === 'running';
     const complete = run?.phase === 'complete';
     const differentScope = template && !samePeriod(template.sourcePeriod, run ?? selectedPeriod);
-    const workbookState = videoCollectionWorkbook.summary();
+    const workbookState = videoCollectionWorkbook.summary('compass');
     let status = '';
 
     if (dateError) status = dateError;
@@ -3343,7 +3347,7 @@ const videoCollectionLiquidUi = (() => {
           videoCollectionWorkbook.downloadCompass(workbookSnapshot(batch));
         }
       },
-      syncFiles: () => videoCollectionWorkbook.syncCombined(),
+      syncFiles: () => videoCollectionWorkbook.syncSource('compass'),
       subscribe: (callback) => videoCollectionWorkbook.subscribe(callback),
       unsubscribe: (listeners) => videoCollectionWorkbook.unsubscribe(listeners),
     });

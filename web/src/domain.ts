@@ -121,7 +121,7 @@ function parseDetailRows({ platform, cells, headers }: DetailSheet, allowEmpty =
   return rows;
 }
 
-function parseDetailSheets(buffer: ArrayBuffer): ParsedWorkbook[] {
+function parseDetailSheets(buffer: ArrayBuffer, allowEmptySyncSheet = false): ParsedWorkbook[] {
   let workbook: XLSX.WorkBook;
   try {
     workbook = XLSX.read(buffer, { type: 'array' });
@@ -154,9 +154,11 @@ function parseDetailSheets(buffer: ArrayBuffer): ParsedWorkbook[] {
     }
   }
   const ignoredSheets = workbook.SheetNames.filter((name) => !candidates.some((sheet) => sheet.sheetName === name));
+  const allowEmpty = candidates.length === 2
+    || (allowEmptySyncSheet && Object.hasOwn(workbook.Custprops ?? {}, 'VideoCollectionSync'));
   return candidates.map((sheet) => ({
     platform: sheet.platform,
-    rows: parseDetailRows(sheet, candidates.length === 2),
+    rows: parseDetailRows(sheet, allowEmpty),
     sheetName: sheet.sheetName,
     ignoredSheets,
   }));
@@ -181,7 +183,7 @@ export function parseUpload(buffer: ArrayBuffer, fileName: string): ParsedUpload
     }
     metadata = { shopName: shopName.trim(), exportedAt: `${date}T${hour}:${minute}:${second}+08:00` };
   }
-  const sheets = parseDetailSheets(buffer);
+  const sheets = parseDetailSheets(buffer, true);
   const sourceLabel = sheets.length === 2 ? '抖店+千川' : platformLabels[sheets[0].platform];
   if (named && named[2] !== sourceLabel) {
     const expected = named[2];
