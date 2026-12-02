@@ -6,6 +6,7 @@ files:
   - dist/**/*
   - server/**/*
   - desktop/main.mjs
+  - desktop/preload.cjs
   - package.json
 asar: true
 npmRebuild: false

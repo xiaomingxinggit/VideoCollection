@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as XLSX from 'xlsx';
@@ -173,6 +173,16 @@ export async function createSyncServer({
     records.set(id, record);
     return record;
   }
+  async function clearRecords() {
+    let cleared = 0;
+    for (const id of records.keys()) {
+      try { await unlink(join(dataDir, `${id}.json`)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      records.delete(id);
+      cleared += 1;
+    }
+    return cleared;
+  }
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -186,10 +196,16 @@ export async function createSyncServer({
       const url = new URL(request.url, `http://127.0.0.1:${port}`);
       const path = url.pathname;
       if (request.method === 'GET' && path === '/api/sync/connection') return json(response, 200, { token });
-      if (request.method === 'POST' && path === '/api/sync/files') {
+      if (['POST', 'DELETE'].includes(request.method) && path === '/api/sync/files') {
         const supplied = request.headers['x-video-collection-token'];
         if (typeof supplied !== 'string' || !/^[a-f0-9]{64}$/.test(supplied)
           || !timingSafeEqual(Buffer.from(supplied), Buffer.from(token))) throw fail('同步连接已失效，请重试。', 401);
+        if (request.method === 'DELETE') {
+          if (origin && !localOrigins.includes(origin)) throw fail('不允许的请求来源。', 403);
+          const pending = writes.then(clearRecords);
+          writes = pending.catch(() => {});
+          return json(response, 200, { cleared: await pending });
+        }
         if (Number(request.headers['content-length']) > maxBodyBytes) throw fail('同步数据超过 30 MB，请缩小采集期间。', 413);
         const snapshots = normalizePayload(await readJson(request));
         const pending = writes.then(() => store(snapshots));

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, session } from 'electron';
 import { join, resolve } from 'node:path';
 import { createSyncServer } from '../server/sync-server.mjs';
 
@@ -35,6 +35,12 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    ipcMain.on('theme:set', (event, preference) => {
+      if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame
+        || !['light', 'dark', 'system'].includes(preference)) return;
+      nativeTheme.themeSource = preference;
+      mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#141a23' : '#eff3f8');
+    });
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       { label: '查看', submenu: [
         { role: 'zoomIn', label: '放大' },
@@ -67,8 +73,11 @@ if (!app.requestSingleInstanceLock()) {
 
     mainWindow = new BrowserWindow({
       title: '视频条数计算', width: 1280, height: 850, minWidth: 850, minHeight: 600,
-      backgroundColor: '#eff3f8', show: false, autoHideMenuBar: true,
-      webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#141a23' : '#eff3f8', show: false, autoHideMenuBar: true,
+      webPreferences: {
+        nodeIntegration: false, contextIsolation: true, sandbox: true,
+        preload: join(app.getAppPath(), 'desktop', 'preload.cjs'),
+      },
     });
     mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     mainWindow.webContents.on('before-input-event', (event, input) => {

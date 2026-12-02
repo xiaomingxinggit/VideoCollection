@@ -4,6 +4,7 @@ import { compute, parseUpload, SPEND_BANDS, IMPRESSION_BANDS, type Platform } fr
 import { calculationSources, combineImports, syncedWorkbook, type ImportedFile } from './sync';
 import { SyncFiles, useSyncFiles } from './SyncFiles';
 import { mountGlass } from './glass';
+import { useTheme } from './theme';
 import './styles.css';
 
 const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 0 });
@@ -30,6 +31,7 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
     rules: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/></>,
     search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>,
     check: <path d="m5 12 4 4L19 6"/>,
+    moon: <path d="M20.8 13.2A9 9 0 0 1 10.8 3.1 9 9 0 1 0 20.8 13.2Z"/>,
     close: <path d="m6 6 12 12M6 18 18 6"/>,
     shield: <><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></>,
     eye: <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>,
@@ -41,14 +43,17 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
 }
 
 function App() {
+  const { theme, toggleTheme } = useTheme();
   const [uploads, setUploads] = useState<ImportedFile[]>([]);
   const files = useMemo(() => calculationSources(uploads), [uploads]);
   const remote = useSyncFiles();
   const [metric, setMetric] = useState<'spend' | 'impressions'>('spend');
   const [search, setSearch] = useState('');
-  const [modal, setModal] = useState<'upload' | 'rules' | 'sync' | null>(null);
+  const [modal, setModal] = useState<'upload' | 'rules' | 'sync' | 'clear' | null>(null);
   const [busy, setBusy] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [clearError, setClearError] = useState('');
   const [localPeriodConfirmed, setLocalPeriodConfirmed] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
@@ -58,6 +63,7 @@ function App() {
   const importLock = useRef(false);
   const dragDepth = useRef(0);
   const chooseButton = useRef<HTMLButtonElement>(null);
+  const cancelClearButton = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const result = useMemo(() => compute(files, { douyinDuplicate: 'max' }), [files]);
   const groups = result.groups;
@@ -75,6 +81,7 @@ function App() {
     if (modal && node && !node.open) {
       node.showModal();
       if (modal === 'upload') chooseButton.current?.focus({ preventScroll: true });
+      if (modal === 'clear') cancelClearButton.current?.focus({ preventScroll: true });
     }
     if (!modal && node?.open) node.close();
     dragDepth.current = 0;
@@ -139,10 +146,29 @@ function App() {
     setUploads([]); setSearch(''); setErrors([]); setStatus('已清空导入文件');
   }
 
+  async function clearCache() {
+    if (busy || syncBusy || clearingCache || importLock.current) return;
+    setClearingCache(true);
+    setClearError('');
+    try {
+      await remote.clear();
+      setUploads([]);
+      setSearch('');
+      setErrors([]);
+      setPage(0);
+      setStatus('缓存已清除，计算结果已重置');
+      setModal(null);
+    } catch (cause) {
+      setClearError(cause instanceof Error ? cause.message : '清除缓存失败，请重试。');
+    } finally {
+      setClearingCache(false);
+    }
+  }
+
   const groupLabel = (value: string) => value === '未分类' ? '未识别颜文字' : value;
   return <div className="app-shell">
     <main className="workspace">
-      <header className="page-heading"><h1 className="page-title">视频条数计算</h1><div className="heading-actions"><button className="button ghost" onClick={() => setModal('rules')}>计算规则</button><button className="button ghost" disabled={busy || syncBusy} onClick={() => { setModal('sync'); void remote.refresh(); }}>文件列表{remote.items.length > 0 && <span className="badge">{remote.items.length}</span>}</button><button className="button primary" disabled={syncBusy} onClick={() => setModal('upload')}><Icon name="upload" size={17}/>上传文件</button></div></header>
+      <header className="page-heading"><h1 className="page-title">视频条数计算</h1><div className="heading-actions"><button className="button secondary theme-toggle" aria-pressed={theme === 'dark'} onClick={toggleTheme}><Icon name="moon" size={17}/>夜间模式</button><button className="button ghost destructive" disabled={busy || syncBusy || clearingCache} onClick={() => { setClearError(''); setModal('clear'); }}>清除缓存</button><button className="button ghost" onClick={() => setModal('rules')}>计算规则</button><button className="button ghost" disabled={busy || syncBusy} onClick={() => { setModal('sync'); void remote.refresh(); }}>文件列表{remote.items.length > 0 && <span className="badge">{remote.items.length}</span>}</button><button className="button primary" disabled={syncBusy} onClick={() => setModal('upload')}><Icon name="upload" size={17}/>上传文件</button></div></header>
       {uploads.length > 0 && <p className="summary-status">已导入 {uploads.length} 个文件{hasBothPlatforms ? '，千川与抖店已合并' : `，当前仅有${platformName(files[0].platform)}数据`}</p>}
       <section className="results" aria-labelledby="summary-title">
         <div className="filter-bar glass glass-text" data-refract><div className="result-heading"><h2 id="summary-title">计算结果</h2><span className="period-label">{period}</span></div><div className="segmented" aria-label="统计指标"><button className={metric === 'spend' ? 'selected' : ''} aria-pressed={metric === 'spend'} onClick={() => setMetric('spend')}>消耗条数</button><button className={metric === 'impressions' ? 'selected' : ''} aria-pressed={metric === 'impressions'} onClick={() => setMetric('impressions')}>展现条数</button></div></div>
@@ -154,8 +180,14 @@ function App() {
       {files.length > 0 && <details className="disclosure"><summary>查看合并明细 <span>{result.videos.length} 条视频</span></summary><section className="panel" id="details"><div className="detail-toolbar"><span>{result.rawRowCount} 行明细{result.excludedRowCount > 0 && `，排除 ${result.excludedRowCount} 行后`}合并为 {result.videos.length} 条视频</span><label className="search-field"><Icon name="search" size={18}/><input aria-label="搜索视频标题" placeholder="搜索视频标题" value={search} onChange={event => setSearch(event.target.value)}/></label></div><div className="table-scroll" tabIndex={0} role="region" aria-label="合并视频明细表"><table className="detail-table"><thead><tr><th scope="col">视频标题 / 分类</th><th scope="col">千川消耗（元）</th><th scope="col">千川展现合计</th><th scope="col">抖店观看最高值</th><th scope="col">最终展现</th><th scope="col">采用来源</th></tr></thead><tbody>{videos.slice(page * 8, page * 8 + 8).map(video => <tr key={video.title}><td className="title-cell"><details><summary title={video.title}>{video.title}</summary><div className="video-provenance"><p>{video.title}</p><p>千川 {video.qianchuanRows} 行 / 抖店 {video.douyinRows} 行</p>{video.sourceIds.map(id => <p key={id}>{files.find(file => file.id === id)?.name}</p>)}</div></details><span className="source-chip">{groupLabel(video.marker)}</span></td><td>{money(video.spend)}</td><td>{video.qianchuanRows ? number(video.qianchuanImpressions) : '—'}</td><td>{video.douyinRows ? number(video.douyinImpressions) : '—'}</td><td className="final-value">{number(video.impressions)}</td><td><span className={`metric-pill ${video.douyinImpressions > video.qianchuanImpressions ? 'green' : 'muted'}`}>{!video.qianchuanRows ? '抖店' : !video.douyinRows ? '千川' : video.exposureSource === 'equal' ? '两者相同' : platformName(video.exposureSource)}</span></td></tr>)}</tbody></table></div>{!videos.length && <p className="no-results">{files.length ? '没有找到匹配的视频，请调整搜索或分类。' : '导入后可查看每条视频的合并结果。'}</p>}<div className="table-foot"><span>共 {number(videos.length)} 条{videos.length > 0 ? `，显示 ${page * 8 + 1}–${Math.min(page * 8 + 8, videos.length)} 条` : ''}</span><div className="pagination"><button className="button ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button><button className="button ghost" disabled={(page + 1) * 8 >= videos.length} onClick={() => setPage(page + 1)}>下一页</button></div></div></section></details>}
       <span className="sr-only" role="status" aria-live="polite">{status}</span>
     </main>
-    <dialog className={`modal glass glass-text ${modal === 'upload' ? 'upload-dialog' : modal === 'sync' ? 'sync-dialog' : ''}`} data-refract ref={dialog} onCancel={() => setModal(null)} onClose={() => setModal(null)} aria-labelledby="modal-title">
-      <div className="modal-header"><h2 id="modal-title">{modal === 'upload' ? '上传文件' : modal === 'sync' ? '文件列表' : '计算规则'}</h2><button className="icon-button" aria-label="关闭弹层" onClick={() => setModal(null)}><Icon name="close"/></button></div>
+    <dialog className={`modal glass glass-text ${modal === 'upload' ? 'upload-dialog' : modal === 'sync' ? 'sync-dialog' : modal === 'clear' ? 'clear-dialog' : ''}`} data-refract ref={dialog} onCancel={event => { if (clearingCache) event.preventDefault(); else setModal(null); }} onClose={() => setModal(null)} aria-labelledby="modal-title" aria-describedby={modal === 'sync' ? 'sync-dialog-description' : undefined}>
+      <div className="modal-header">
+        <div>
+          <h2 id="modal-title">{modal === 'upload' ? '上传文件' : modal === 'sync' ? '文件列表' : modal === 'clear' ? '清除缓存' : '计算规则'}</h2>
+          {modal === 'sync' && <p id="sync-dialog-description">选择同一统计期间的同步文件。</p>}
+        </div>
+        <button className="icon-button" aria-label="关闭弹层" disabled={clearingCache} onClick={() => setModal(null)}><Icon name="close"/></button>
+      </div>
       <div className="modal-body" hidden={modal === 'sync'}>{modal === 'upload' ? <>
         {hasSyncFiles && <label className="period-confirm"><input type="checkbox" checked={localPeriodConfirmed} disabled={busy} onChange={event => setLocalPeriodConfirmed(event.target.checked)}/><span>本地文件统计期间为 {period}</span></label>}
         <div className={`upload-dropzone ${dragActive ? 'is-dragging' : ''}`} onDragEnter={event => { event.preventDefault(); dragDepth.current += 1; setDragActive(true); }} onDragLeave={() => { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setDragActive(false); }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); dragDepth.current = 0; setDragActive(false); void importFiles(event.dataTransfer.files); }}>
@@ -166,6 +198,10 @@ function App() {
         </div>
         {errors.length > 0 && <div className="error-message" role="alert">{errors.map(error => <p key={error}>{error}</p>)}</div>}
         {!!uploads.length && <><div className="file-list-header"><h3>已导入 {uploads.length} 个文件</h3><button className="button ghost destructive" disabled={busy} onClick={reset}>清空</button></div><div className="file-list" aria-label="已上传文件">{uploads.map(upload => <div className="file-row" key={upload.id}><Icon name="file"/><div className="file-info"><p className="file-name" title={upload.name}>{upload.name}</p><p className="file-meta">{upload.sourceLabel} / {upload.sources.reduce((sum, source) => sum + source.rows.length, 0)} 条明细</p></div><button className="icon-button" disabled={busy} aria-label={`移除 ${upload.name}`} onClick={() => { setUploads(uploads.filter(item => item.id !== upload.id)); setStatus('文件已移除，结果已更新'); }}><Icon name="close" size={16}/></button></div>)}</div></>}
+      </> : modal === 'clear' ? <>
+        <p>将清除全部同步文件和当前导入数据，并重置计算结果。</p>
+        <p>原始 Excel 和油猴采集数据会保留，可以重新导入或同步。</p>
+        {clearError && <div className="error-message" role="alert">{clearError}</div>}
       </> : <div className="rule-list">{[
         ['颜文字分类', '按标题中的颜文字分类，汇总表首列显示对应的拍剪人名，未配置姓名的分类显示“未映射”。未识别或命中多个记号的标题单列“未分类”。全角 ＋＋ 与 ++、< 3 与 <3 归为同类。标题含 ๑>ᴗO๑ 或 ⁃ ⩊ ⁃（含空格变体）时不参与计算。'],
         ['跨账户与店铺合并', '所有文件在同一统计期间内合并。视频标题去除首尾空白后完全一致才合并，保留标题中的话题、标点与颜文字。'],
@@ -176,6 +212,7 @@ function App() {
         ['使用明细数据', '自动识别千川、抖店和合并导出文件，只读取明细表。文件名时间是导出时间，不作为统计期间。请使用同一期间的无重叠导出，勿同时导入同一数据的单平台文件与合并文件。']
       ].map(([title, content], index) => <div className="rule-row" key={title}><span className="rule-index">{index + 1}</span><div className="rule-content"><h3>{title}</h3><p>{content}</p></div></div>)}</div>}</div>
       {modal === 'sync' && <SyncFiles remote={remote} uploads={uploads} onBusy={setSyncBusy} onImport={next => { setUploads(next); setStatus('同步文件已加入，计算结果已更新'); setModal(null); }}/>}
+      {modal === 'clear' && <div className="modal-footer"><button ref={cancelClearButton} className="button ghost" disabled={clearingCache} onClick={() => setModal(null)}>取消</button><button className="button danger" disabled={clearingCache} onClick={() => void clearCache()}>{clearingCache ? '正在清除…' : '确认清除'}</button></div>}
       {modal === 'rules' && <div className="modal-footer"><button className="button primary" onClick={() => setModal(null)}>知道了</button></div>}
     </dialog>
   </div>;

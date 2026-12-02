@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request } from 'node:http';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -55,6 +56,7 @@ async function fixture(t) {
   return {
     dataDir,
     get base() { return connection.base; },
+    get server() { return server; },
     async restart() { await close(); connection = await start(); },
     async post(value = payload(), headers = {}) {
       return fetch(`${connection.base}/api/sync/files`, {
@@ -63,6 +65,11 @@ async function fixture(t) {
       });
     },
     async list() { return (await fetch(`${connection.base}/api/sync/files`)).json(); },
+    async clear(headers = {}) {
+      return fetch(`${connection.base}/api/sync/files`, {
+        method: 'DELETE', headers: { 'X-Video-Collection-Token': connection.token, ...headers },
+      });
+    },
   };
 }
 
@@ -247,4 +254,135 @@ test('token, request origin and host checks guard local data and responses have 
   assert.equal(await rawRequest(`${app.base}/api/sync/files`, { method: 'POST', headers: {
     'Content-Type': 'application/json', 'Content-Length': String(31 * 1024 * 1024), 'X-Video-Collection-Token': token,
   } }), 413);
+});
+
+test('clearing removes only tracked records, persists after restart and allows syncing again', async (t) => {
+  const app = await fixture(t);
+  const files = [];
+  for (const snapshot of payload().snapshots) {
+    files.push((await (await app.post({ schemaVersion: 1, snapshots: [snapshot] })).json()).file);
+  }
+  const unknownRecord = `${'f'.repeat(64)}.json`;
+  await writeFile(join(app.dataDir, 'notes.json'), 'keep notes');
+  await writeFile(join(app.dataDir, unknownRecord), 'untracked file');
+  await mkdir(join(app.dataDir, 'other'));
+  await writeFile(join(app.dataDir, 'other', 'keep.txt'), 'keep nested');
+
+  const response = await app.clear();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { cleared: 2 });
+  assert.deepEqual((await app.list()).files, []);
+  for (const file of files) {
+    assert.equal((await fetch(`${app.base}/api/sync/files/${file.id}`)).status, 404);
+    assert.equal((await fetch(`${app.base}/api/sync/files/${file.id}/download`)).status, 404);
+  }
+  assert.deepEqual((await readdir(app.dataDir)).sort(), [unknownRecord, 'notes.json', 'other'].sort());
+  assert.equal(await readFile(join(app.dataDir, unknownRecord), 'utf8'), 'untracked file');
+  assert.equal(await readFile(join(app.dataDir, 'notes.json'), 'utf8'), 'keep notes');
+  assert.equal(await readFile(join(app.dataDir, 'other', 'keep.txt'), 'utf8'), 'keep nested');
+  assert.deepEqual(await (await app.clear()).json(), { cleared: 0 });
+
+  await unlink(join(app.dataDir, unknownRecord));
+  await app.restart();
+  assert.deepEqual((await app.list()).files, []);
+  assert.equal((await app.post()).status, 200);
+  assert.equal((await app.list()).files.length, 1);
+  assert.deepEqual(await (await app.clear()).json(), { cleared: 1 });
+});
+
+test('clearing requires the connection token and a local request origin', async (t) => {
+  const app = await fixture(t);
+  const { file } = await (await app.post()).json();
+  for (const token of ['', 'invalid', '0'.repeat(64)]) {
+    assert.equal((await app.clear({ 'X-Video-Collection-Token': token })).status, 401);
+  }
+  for (const origin of ['https://untrusted.example', 'https://qianchuan.jinritemai.com', 'https://compass.jinritemai.com']) {
+    assert.equal((await app.clear({ Origin: origin })).status, 403);
+  }
+  assert.equal(await rawRequest(`${app.base}/api/sync/files`, { method: 'DELETE', headers: { Host: 'attacker.example' } }), 403);
+  assert.deepEqual((await app.list()).files, [file]);
+  const response = await app.clear({ Origin: app.base });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('access-control-allow-origin'), null);
+  assert.deepEqual(await response.json(), { cleared: 1 });
+  assert.equal((await app.clear({ Origin: 'http://localhost:5173' })).status, 200);
+});
+
+test('failed deletion reports an error and keeps remaining records consistent for retry', async (t) => {
+  const app = await fixture(t);
+  const first = (await (await app.post()).json()).file;
+  const other = payload();
+  other.snapshots[0].scope = 'v1:other';
+  const second = (await (await app.post(other)).json()).file;
+  const target = join(app.dataDir, `${second.id}.json`);
+  const original = await readFile(target);
+  await unlink(target);
+  await mkdir(target);
+  await writeFile(join(target, 'keep.txt'), 'keep directory');
+
+  const response = await app.clear();
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /处理失败/);
+  assert.deepEqual((await app.list()).files, [second]);
+  await assert.rejects(readFile(join(app.dataDir, `${first.id}.json`)), { code: 'ENOENT' });
+  assert.equal(await readFile(join(target, 'keep.txt'), 'utf8'), 'keep directory');
+
+  await unlink(join(target, 'keep.txt'));
+  await rmdir(target);
+  await writeFile(target, original);
+  assert.deepEqual(await (await app.clear()).json(), { cleared: 1 });
+  assert.deepEqual((await app.list()).files, []);
+  assert.equal((await app.post()).status, 200);
+});
+
+test('clearing and syncing share the same write queue in both directions', async (t) => {
+  const app = await fixture(t);
+  const releases = [];
+  t.after(() => {
+    releases.forEach(release => release());
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  function delayOperation(name) {
+    let started;
+    let release;
+    const reached = new Promise(resolve => { started = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    const original = fs[name];
+    t.mock.method(fs, name, async (...args) => {
+      started();
+      await gate;
+      return original(...args);
+    });
+    syncBuiltinESMExports();
+    releases.push(release);
+    return { reached, release };
+  }
+
+  const writing = delayOperation('writeFile');
+  const post = app.post();
+  await writing.reached;
+  const deleteReceived = once(app.server, 'request');
+  const clear = app.clear();
+  await deleteReceived;
+  writing.release();
+  assert.equal((await post).status, 200);
+  assert.deepEqual(await (await clear).json(), { cleared: 1 });
+  assert.deepEqual((await app.list()).files, []);
+
+  assert.equal((await app.post()).status, 200);
+  const deleting = delayOperation('unlink');
+  const nextClear = app.clear();
+  await deleting.reached;
+  const postReceived = once(app.server, 'request');
+  const nextPost = app.post();
+  const [incoming] = await postReceived;
+  await once(incoming, 'end');
+  await new Promise(resolve => setImmediate(resolve));
+  deleting.release();
+  assert.deepEqual(await (await nextClear).json(), { cleared: 1 });
+  assert.equal((await nextPost).status, 200);
+  assert.equal((await app.list()).files.length, 1);
+  await app.restart();
+  assert.equal((await app.list()).files.length, 1);
 });

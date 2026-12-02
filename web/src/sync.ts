@@ -118,16 +118,16 @@ export function combineImports(current: ImportedFile[], incoming: ImportedFile[]
   return next;
 }
 
-export async function syncRequest<T>(path: string): Promise<T> {
+export async function syncRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/sync/${path}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    response = await fetch(`/api/sync/${path}`, { ...options, cache: 'no-store', signal: AbortSignal.timeout(10000) });
   } catch {
     throw new Error('无法连接同步服务，请启动本地后端后重试。');
   }
   let data;
   try { data = await response.json(); }
   catch { throw new Error('同步服务未就绪，请启动本地后端后重试。'); }
-  if (!response.ok) throw new Error(data.error || '读取同步文件失败，请重试。');
+  if (!response.ok) throw new Error(data.error || '同步操作失败，请重试。');
   return data as T;
 }
