@@ -71,6 +71,14 @@ results later using `syncSnapshot(source, snapshot)`, which freezes each payload
 than reading the latest single-page storage slot. Batch Excel downloads preserve the
 same source/period identity metadata used by the calculator's duplicate detection.
 
+The automatic-collection card can clear the current platform's cached queue, frozen
+period and archived results after confirmation. Stop collection and wait for pending
+collection/sync/export operations before clearing. Keep the session owner identity,
+the other platform's queue, ordinary snapshots and already synced files. Clearing
+must not stop manual collection, report success on storage failure, or let a stale
+async result restore the deleted queue. Batch sync/export checks the queue job ID
+between items so another tab's reset stops the remaining batch.
+
 ## Request Safety
 
 Preserve captured request fields unless the feature explicitly requires

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.8.3
+// @version      1.8.4
 // @description  自动切换指定千川账户与抖店，逐页采集视频数据，支持 Excel 导出与本地同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -559,10 +559,12 @@ const videoCollectionAutomation = (() => {
     let owner = '';
     let timer = null;
     let busy = false;
+    let transfers = 0;
     let destroyed = false;
     let localError = '';
     let switchedTarget = '';
     let stoppedJobId = '';
+    let storageListener;
     try {
       owner = sessionStorage.getItem(ownerKey) || token();
       sessionStorage.setItem(ownerKey, owner);
@@ -728,6 +730,7 @@ const videoCollectionAutomation = (() => {
         const latest = read();
         if (!latest || !activePhases.has(latest.phase) || localError) releaseLease();
         schedule();
+        adapter.notify?.();
       }
     }
 
@@ -773,8 +776,36 @@ const videoCollectionAutomation = (() => {
       }
     }
 
+    function clear() {
+      const state = read();
+      if (state && activePhases.has(state.phase) && !(state.owner === owner && state.jobId === stoppedJobId)) {
+        throw new Error('请先停止自动采集，再清空自动化缓存。');
+      }
+      if (busy) throw new Error('正在停止当前采集，请稍后清空。');
+      if (transfers) throw new Error('正在同步或导出，请完成后再清空。');
+      const held = lease();
+      if (held && held.document !== documentId && held.expiresAt > Date.now()) {
+        throw new Error('另一个页面仍在处理自动采集，请停止后稍等再清空。');
+      }
+      try {
+        if (held) GM_deleteValue(leaseKey);
+        GM_deleteValue(key);
+        if (GM_getValue(key, null) !== null) throw new Error('缓存未删除');
+      } catch {
+        throw new Error('无法清空自动化缓存，请检查油猴存储权限后重试。');
+      }
+      clearTimeout(timer);
+      localError = '';
+      switchedTarget = '';
+      stoppedJobId = '';
+      try { sessionStorage.removeItem(`${ownerKey}:stopped`); } catch { /* A missing queue cannot resume. */ }
+      adapter.notify?.();
+    }
+
     function view() {
       const state = read();
+      let hasCache = Boolean(state || localError || stoppedJobId);
+      try { hasCache ||= GM_getValue(key, null) !== null; } catch { hasCache = true; }
       const locallyStopped = state?.jobId === stoppedJobId;
       const active = Boolean(state && activePhases.has(state.phase) && !localError && !locallyStopped);
       const owned = !state || state.owner === owner;
@@ -785,36 +816,59 @@ const videoCollectionAutomation = (() => {
       if (active) status = owned ? `${state.phase === 'collecting' ? '采集' : state.phase === 'preparing' ? '准备' : '切换'} ${index + 1}/${names.length} ${currentName}` : '另一个页面正在批量采集';
       else if (state?.phase === 'complete') status = `已完成 ${names.length}/${names.length}`;
       else if (state?.phase === 'paused' || localError || locallyStopped) status = `已暂停 ${index}/${names.length}`;
-      return { active, owned, index, total: names.length, currentName, completed: index,
+      return { active, owned, busy: busy || transfers > 0, hasCache, index, total: names.length, currentName, completed: index,
         hasResults: index > 0, status, error, period: state?.period || null,
         phase: localError || locallyStopped ? 'paused' : state?.phase || 'idle' };
     }
 
-    async function sync() {
-      const results = read()?.results || [];
-      if (!results.length) throw new Error('批量采集完成后可同步。');
+    async function transfer(action, emptyMessage) {
+      const state = read();
+      if (!state?.results.length) throw new Error(emptyMessage);
+      const checkCurrent = () => {
+        if (destroyed || read()?.jobId !== state.jobId) throw new Error('自动化缓存已变化，已停止后续同步或导出。');
+      };
       const files = [];
-      for (const { snapshot } of results) files.push(await videoCollectionWorkbook.syncSnapshot(source, snapshot));
+      transfers += 1;
+      try {
+        adapter.notify?.();
+        for (const item of state.results) {
+          checkCurrent();
+          files.push(await action(item));
+          checkCurrent();
+        }
+        return files;
+      } finally {
+        transfers -= 1;
+        adapter.notify?.();
+      }
+    }
+
+    async function sync() {
+      const files = await transfer(({ snapshot }) => videoCollectionWorkbook.syncSnapshot(source, snapshot), '批量采集完成后可同步。');
       return { name: `${files.length} 个文件`, files };
     }
 
     async function download() {
-      const results = read()?.results || [];
-      if (!results.length) throw new Error('批量采集完成后可导出。');
-      const files = [];
-      for (const { name, snapshot } of results) files.push(await videoCollectionWorkbook.downloadSnapshot(source, snapshot, name));
-      return files;
+      return transfer(({ name, snapshot }) => videoCollectionWorkbook.downloadSnapshot(source, snapshot, name), '批量采集完成后可导出。');
     }
 
     function destroy() {
       destroyed = true;
       clearTimeout(timer);
       releaseLease();
+      if (storageListener !== undefined && typeof GM_removeValueChangeListener === 'function') {
+        try { GM_removeValueChangeListener(storageListener); } catch { /* The manager may have removed it already. */ }
+        storageListener = undefined;
+      }
     }
 
+    if (typeof GM_addValueChangeListener === 'function') {
+      try { storageListener = GM_addValueChangeListener(key, () => adapter.notify?.()); }
+      catch { /* Local actions still refresh when cross-tab listeners are unavailable. */ }
+    }
     if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', destroy, { once: true });
     schedule();
-    return { start, stop, view, tick, sync, download, destroy };
+    return { start, stop, clear, view, tick, sync, download, destroy };
   }
 
   return { create, targets };
@@ -1256,6 +1310,9 @@ const videoCollectionLiquidUi = (() => {
     .vc-automation-status { margin: 8px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
     .vc-automation-actions { margin-top: 10px; }
     .vc-automation-actions .el-button { margin-left: 0; }
+    .vc-automation-confirm { margin-top: 10px; padding: 12px; border-radius: 12px; background: var(--el-bg-color-overlay); }
+    .vc-automation-confirm p { margin: 0; font-size: 12.5px; line-height: 1.7; }
+    .dark .vc-automation-clear.el-button { --el-button-bg-color: var(--el-bg-color-overlay); --el-button-hover-bg-color: var(--el-bg-color-overlay); }
 
     .vc-preset-pills {
       display: flex;
@@ -1591,7 +1648,7 @@ const videoCollectionLiquidUi = (() => {
   `;
 
   const template = `
-    <div class="vc-shell" :class="{ dark: theme === 'dark' }" :data-theme="theme" @keydown.esc="closePanel">
+    <div class="vc-shell" :class="{ dark: theme === 'dark' }" :data-theme="theme" @keydown.esc="handleEscape">
       <transition name="vc-launcher">
         <el-button
           v-show="!panelOpen"
@@ -1727,7 +1784,8 @@ const videoCollectionLiquidUi = (() => {
                 <span class="vc-card-title">自动采集 <span class="vc-automation-count">{{ view.automation.completed }} / {{ view.automation.total }}</span></span>
                 <el-button
                   v-if="!view.automation.active"
-                  :disabled="view.running || automaticStarting || automaticSyncing"
+                  ref="automaticStartButton"
+                  :disabled="automaticBusy || automaticClearConfirm"
                   :aria-busy="automaticStarting"
                   @click="startAutomatic"
                 >{{ automaticStarting ? '正在启动…' : view.automation.phase === 'paused' ? '继续自动采集' : '自动采集' }}</el-button>
@@ -1738,13 +1796,37 @@ const videoCollectionLiquidUi = (() => {
               </p>
               <p v-if="automaticError || view.automation.error" class="vc-automation-status" role="alert">{{ automaticError || view.automation.error }}</p>
               <p v-if="automaticMessage" class="vc-automation-status" role="status">{{ automaticMessage }}</p>
-              <div v-if="view.automation.hasResults" class="vc-automation-actions">
-                <el-button :disabled="view.automation.active || automaticStarting" @click="downloadAutomatic">导出已采集</el-button>
+              <div class="vc-automation-actions">
                 <el-button
-                  :disabled="view.automation.active || automaticStarting || automaticSyncing"
+                  v-if="view.automation.hasResults"
+                  :disabled="automaticBusy || automaticClearConfirm"
+                  :aria-busy="automaticDownloading"
+                  @click="downloadAutomatic"
+                >{{ automaticDownloading ? '导出中…' : '导出已采集' }}</el-button>
+                <el-button
+                  v-if="view.automation.hasResults"
+                  :disabled="automaticBusy || automaticClearConfirm"
                   :aria-busy="automaticSyncing"
                   @click="syncAutomatic"
                 >{{ automaticSyncing ? '同步中…' : '同步已采集' }}</el-button>
+                <el-button
+                  v-if="!automaticClearConfirm"
+                  ref="automaticClearButton"
+                  class="vc-automation-clear"
+                  :disabled="automaticBusy || !view.automation.hasCache"
+                  @click="requestAutomaticClear"
+                >清空自动化缓存</el-button>
+              </div>
+              <div v-if="automaticClearConfirm" class="vc-automation-confirm" role="group" aria-label="清空自动化缓存确认">
+                <p>仅清空当前平台的自动采集进度和已归档结果。</p>
+                <div class="vc-automation-actions">
+                  <el-button ref="automaticClearCancel" :disabled="automaticClearing" @click="cancelAutomaticClear">取消</el-button>
+                  <el-button
+                    :disabled="automaticBusy || !view.automation.hasCache"
+                    :aria-busy="automaticClearing"
+                    @click="clearAutomatic"
+                  >{{ automaticClearing ? '正在清空…' : '确认清空' }}</el-button>
+                </div>
               </div>
             </section>
 
@@ -1798,7 +1880,7 @@ const videoCollectionLiquidUi = (() => {
               v-if="!view.running"
               ref="startButton"
               type="primary"
-              :disabled="view.startDisabled || view.automation?.active || automaticStarting"
+              :disabled="view.startDisabled || view.automation?.active || automaticStarting || automaticClearConfirm || automaticClearing"
               @click="startRun"
             >{{ view.startLabel }}</el-button>
             <el-button
@@ -1807,9 +1889,9 @@ const videoCollectionLiquidUi = (() => {
               :disabled="view.pauseDisabled || view.automation?.active"
               @click="pauseRun"
             >{{ view.pauseDisabled ? '正在暂停' : '暂停采集' }}</el-button>
-            <el-button :disabled="view.downloadDisabled || view.automation?.active" @click="download">{{ config.downloadLabel }}</el-button>
+            <el-button :disabled="view.downloadDisabled || view.automation?.active || automaticClearConfirm || automaticClearing" @click="download">{{ config.downloadLabel }}</el-button>
             <el-button
-              :disabled="view.syncDisabled || syncing || view.automation?.active"
+              :disabled="view.syncDisabled || syncing || view.automation?.active || automaticClearConfirm || automaticClearing"
               :aria-busy="syncing"
               @click="syncFiles"
             >{{ syncing ? '同步中…' : '同步' }}</el-button>
@@ -1982,6 +2064,9 @@ const videoCollectionLiquidUi = (() => {
           syncing: false,
           automaticStarting: false,
           automaticSyncing: false,
+          automaticDownloading: false,
+          automaticClearing: false,
+          automaticClearConfirm: false,
           automaticError: '',
           automaticMessage: '',
           disposed: false,
@@ -2001,7 +2086,11 @@ const videoCollectionLiquidUi = (() => {
       },
       computed: {
         datesLocked() {
-          return this.view.running || this.view.automation?.active || this.automaticStarting;
+          return this.view.running || this.view.automation?.active || this.automaticStarting || this.automaticClearConfirm || this.automaticClearing;
+        },
+        automaticBusy() {
+          return this.view.running || this.view.automation?.active || this.view.automation?.busy
+            || this.automaticStarting || this.automaticSyncing || this.automaticDownloading || this.automaticClearing || this.syncing;
         },
         view() {
           this.revision;
@@ -2165,11 +2254,20 @@ const videoCollectionLiquidUi = (() => {
           });
         },
         closePanel() {
+          this.automaticClearConfirm = false;
           this.panelOpen = false;
           Vue.nextTick(() => {
             this.normalizePosition('launcher');
             this.$refs.launcher?.$el?.focus();
           });
+        },
+        handleEscape(event) {
+          if (this.automaticClearConfirm) {
+            event.stopPropagation();
+            this.cancelAutomaticClear();
+            return;
+          }
+          this.closePanel();
         },
         saveTheme(value) {
           storeTheme(value);
@@ -2210,7 +2308,7 @@ const videoCollectionLiquidUi = (() => {
           this.sync();
         },
         startRun() {
-          if (this.view.automation?.active || this.automaticStarting) return;
+          if (this.view.automation?.active || this.automaticStarting || this.automaticClearConfirm || this.automaticClearing) return;
           options.start();
         },
         pauseRun() {
@@ -2219,7 +2317,7 @@ const videoCollectionLiquidUi = (() => {
           this.sync();
         },
         async startAutomatic() {
-          if (this.datesLocked || this.automaticSyncing) return;
+          if (this.automaticBusy || this.automaticClearConfirm) return;
           this.automaticStarting = true;
           this.automaticError = '';
           this.automaticMessage = '';
@@ -2239,16 +2337,19 @@ const videoCollectionLiquidUi = (() => {
           this.sync();
         },
         async downloadAutomatic() {
-          if (this.view.automation?.active || this.automaticStarting) return;
+          if (this.automaticBusy || this.automaticClearConfirm) return;
+          this.automaticDownloading = true;
           this.automaticError = '';
           try {
             await options.downloadAutomatic();
           } catch (error) {
             if (!this.disposed) this.automaticError = error?.message || '导出失败，请重试。';
+          } finally {
+            if (!this.disposed) this.automaticDownloading = false;
           }
         },
         async syncAutomatic() {
-          if (this.view.automation?.active || this.automaticStarting || this.automaticSyncing) return;
+          if (this.automaticBusy || this.automaticClearConfirm) return;
           this.automaticSyncing = true;
           this.automaticError = '';
           this.automaticMessage = '正在同步已采集结果…';
@@ -2264,12 +2365,54 @@ const videoCollectionLiquidUi = (() => {
             if (!this.disposed) this.automaticSyncing = false;
           }
         },
+        focusAutomaticClearTrigger() {
+          Vue.nextTick(() => {
+            if (this.disposed || !this.panelOpen) return;
+            const target = ['automaticClearButton', 'automaticStartButton', 'closeButton']
+              .map((name) => this.$refs[name]?.$el)
+              .find((element) => element && !element.disabled);
+            target?.focus({ preventScroll: true });
+          });
+        },
+        requestAutomaticClear() {
+          if (this.automaticBusy || !this.view.automation?.hasCache) return;
+          this.automaticClearConfirm = true;
+          Vue.nextTick(() => {
+            if (!this.disposed && this.automaticClearConfirm) this.$refs.automaticClearCancel?.$el?.focus({ preventScroll: true });
+          });
+        },
+        cancelAutomaticClear() {
+          if (this.automaticClearing) return;
+          this.automaticClearConfirm = false;
+          this.focusAutomaticClearTrigger();
+        },
+        async clearAutomatic() {
+          if (!this.automaticClearConfirm || this.automaticBusy || !this.view.automation?.hasCache) return;
+          this.automaticClearing = true;
+          this.automaticError = '';
+          this.automaticMessage = '';
+          try {
+            await options.clearAutomatic();
+            if (!this.disposed) {
+              this.automaticClearConfirm = false;
+              this.automaticMessage = '自动化缓存已清空。';
+            }
+          } catch (error) {
+            if (!this.disposed) this.automaticError = error?.message || '无法清空自动化缓存，请重试。';
+          } finally {
+            if (!this.disposed) {
+              this.automaticClearing = false;
+              this.sync();
+              if (!this.automaticClearConfirm) this.focusAutomaticClearTrigger();
+            }
+          }
+        },
         download() {
-          if (this.view.automation?.active) return;
+          if (this.view.automation?.active || this.automaticClearConfirm || this.automaticClearing) return;
           options.download();
         },
         async syncFiles() {
-          if (this.syncing || this.view.syncDisabled || this.view.automation?.active) return;
+          if (this.syncing || this.view.syncDisabled || this.view.automation?.active || this.automaticClearConfirm || this.automaticClearing) return;
           this.syncing = true;
           this.workbookError = '';
           this.syncMessage = '正在同步…';
@@ -3212,6 +3355,7 @@ const videoCollectionSiteNavigation = (() => {
         return automation.start({ startDate: selectedPeriod.startTime.slice(0, 10), endDate: selectedPeriod.endTime.slice(0, 10) });
       },
       stopAutomatic: () => automation.stop(),
+      clearAutomatic: () => automation.clear(),
       downloadAutomatic: () => automation.download(),
       syncAutomatic: () => automation.sync(),
       subscribe: (callback) => videoCollectionWorkbook.subscribe(callback),
@@ -4094,6 +4238,7 @@ const videoCollectionSiteNavigation = (() => {
         return automation.start({ ...selectedPeriod });
       },
       stopAutomatic: () => automation.stop(),
+      clearAutomatic: () => automation.clear(),
       downloadAutomatic: () => automation.download(),
       syncAutomatic: () => automation.sync(),
       subscribe: (callback) => videoCollectionWorkbook.subscribe(callback),

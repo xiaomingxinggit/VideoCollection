@@ -481,6 +481,307 @@ test('stopping remains effective when progress storage becomes unavailable', asy
   controller.destroy();
 });
 
+test('clearing a completed queue preserves the other platform, ordinary snapshots and preferences', async () => {
+  const runtime = loadModules();
+  const firstFixture = makeAdapter('qianchuan');
+  const first = runtime.automation.create('qianchuan', firstFixture.adapter);
+  const second = runtime.automation.create('compass', makeAdapter('compass').adapter);
+  first.start(period);
+  second.start(period);
+  await runUntil(runtime, () => first.view().completed === qianchuanNames.length
+    && second.view().completed === compassNames.length);
+  runtime.workbook.save('qianchuan', rawSnapshot('qianchuan', '普通账户', 'manual-qianchuan'));
+  runtime.workbook.save('compass', rawSnapshot('compass', '普通店铺', 'manual-compass'));
+  runtime.store.set('video-collection-liquid-theme', 'dark');
+  runtime.store.set('video-collection:floating-position:qianchuan', '{"x":120,"y":240}');
+  const key = 'video-collection:automation:qianchuan:v1';
+  const preserved = new Map([...runtime.store].filter(([name]) => name !== key));
+  const owner = runtime.session.get('video-collection:automation-owner:qianchuan');
+  const stops = firstFixture.events.filter((event) => event.type === 'stop').length;
+
+  first.clear();
+
+  assert.deepEqual(runtime.store, preserved);
+  assert.equal(runtime.session.get('video-collection:automation-owner:qianchuan'), owner);
+  assert.equal(firstFixture.events.filter((event) => event.type === 'stop').length, stops);
+  assert.equal(first.view().phase, 'idle');
+  assert.equal(first.view().completed, 0);
+  assert.equal(first.view().period, null);
+  assert.equal(first.view().hasCache, false);
+  assert.equal(second.view().completed, compassNames.length);
+  first.destroy();
+  second.destroy();
+});
+
+test('clearing accepts a paused empty queue and malformed cache without stopping manual collection', () => {
+  const runtime = loadModules();
+  const fixture = makeAdapter('compass');
+  const controller = runtime.automation.create('compass', fixture.adapter);
+  const key = 'video-collection:automation:compass:v1';
+  const ownerKey = 'video-collection:automation-owner:compass';
+  controller.start(period);
+  controller.stop();
+  assert.equal(controller.view().completed, 0);
+  assert.equal(controller.view().hasCache, true);
+  assert.ok(runtime.session.has(`${ownerKey}:stopped`));
+  const stops = fixture.events.filter((event) => event.type === 'stop').length;
+
+  controller.clear();
+
+  assert.equal(runtime.store.has(key), false);
+  assert.equal(runtime.session.has(`${ownerKey}:stopped`), false);
+  assert.equal(controller.view().phase, 'idle');
+  runtime.store.set(key, '{invalid-json');
+  assert.equal(controller.view().hasCache, true);
+  controller.clear();
+  assert.equal(runtime.store.has(key), false);
+  assert.equal(controller.view().hasCache, false);
+  assert.equal(fixture.events.filter((event) => event.type === 'stop').length, stops);
+  controller.destroy();
+});
+
+test('a failed cache deletion preserves the queue and can be retried', () => {
+  const store = new Map();
+  const key = 'video-collection:automation:qianchuan:v1';
+  let failDeletion = true;
+  const runtime = loadModules({ store, globals: {
+    GM_deleteValue(name) {
+      if (name === key && failDeletion) throw new Error('storage unavailable');
+      store.delete(name);
+    },
+  } });
+  const controller = runtime.automation.create('qianchuan', makeAdapter('qianchuan').adapter);
+  controller.start(period);
+  controller.stop();
+  const saved = store.get(key);
+
+  assert.throws(() => controller.clear());
+  assert.equal(store.get(key), saved);
+  assert.equal(controller.view().hasCache, true);
+  failDeletion = false;
+  controller.clear();
+  assert.equal(controller.view().phase, 'idle');
+  assert.equal(controller.view().error, '');
+  assert.equal(controller.view().hasCache, false);
+  controller.destroy();
+});
+
+test('clearing restarts from the first target and preserves ownership across a reload', async () => {
+  const runtime = loadModules();
+  const fixture = makeAdapter('qianchuan');
+  const controller = runtime.automation.create('qianchuan', fixture.adapter);
+  controller.start(period);
+  await runUntil(runtime, () => controller.view().completed === qianchuanNames.length);
+  const owner = runtime.session.get('video-collection:automation-owner:qianchuan');
+  controller.clear();
+  const pending = deferred();
+  let nextTarget = '';
+  fixture.adapter.collect = () => {
+    nextTarget = fixture.adapter.currentIdentity().name;
+    return pending.promise;
+  };
+  controller.start(period);
+  await runUntil(runtime, () => Boolean(nextTarget));
+  assert.equal(nextTarget, qianchuanNames[0]);
+  assert.equal(queueState(runtime).index, 0);
+  assert.equal(queueState(runtime).owner, owner);
+  controller.destroy();
+
+  const reloaded = loadModules({ store: runtime.store, session: runtime.session });
+  const resumedFixture = makeAdapter('qianchuan');
+  const resumed = reloaded.automation.create('qianchuan', resumedFixture.adapter);
+  await runUntil(reloaded, () => resumed.view().completed === qianchuanNames.length);
+  assert.deepEqual(resumedFixture.events.filter((event) => event.type === 'collect').map((event) => event.name), qianchuanNames);
+  const completed = runtime.store.get('video-collection:automation:qianchuan:v1');
+  pending.resolve(rawSnapshot('qianchuan', qianchuanNames[0], 'account0'));
+  await flush();
+  assert.equal(runtime.store.get('video-collection:automation:qianchuan:v1'), completed);
+  resumed.destroy();
+});
+
+test('clearing rejects active queues in either tab and live foreign document leases', async () => {
+  const first = loadModules();
+  const original = first.automation.create('compass', makeAdapter('compass').adapter);
+  original.start(period);
+  const second = loadModules({ store: first.store });
+  const remote = second.automation.create('compass', makeAdapter('compass').adapter);
+  const key = 'video-collection:automation:compass:v1';
+  const active = first.store.get(key);
+  assert.throws(() => original.clear());
+  assert.throws(() => remote.clear());
+  assert.equal(first.store.get(key), active);
+  original.stop();
+  const paused = first.store.get(key);
+  const leaseKey = `${key}:lease`;
+  first.store.set(leaseKey, JSON.stringify({
+    owner: queueState(first, 'compass').owner,
+    document: 'copied-tab-with-the-same-owner',
+    expiresAt: first.sandbox.Date.now() + 10000,
+  }));
+  assert.throws(() => original.clear());
+  assert.equal(first.store.get(key), paused);
+  assert.equal(JSON.parse(first.store.get(leaseKey)).document, 'copied-tab-with-the-same-owner');
+  await first.advance(10001);
+  original.clear();
+  assert.equal(first.store.has(leaseKey), false);
+  assert.equal(first.store.has(key), false);
+  original.destroy();
+  remote.destroy();
+});
+
+test('clearing waits for a stopped collection to settle and late results never restore the cache', async () => {
+  const runtime = loadModules();
+  const pending = deferred();
+  let collecting = false;
+  let controller;
+  const notifiedBusy = [];
+  const fixture = makeAdapter('qianchuan', { adapter: {
+    collect() { collecting = true; return pending.promise; },
+    notify() { if (controller) notifiedBusy.push(controller.view().busy); },
+  } });
+  controller = runtime.automation.create('qianchuan', fixture.adapter);
+  controller.start(period);
+  await runUntil(runtime, () => collecting);
+  controller.stop();
+  assert.throws(() => controller.clear());
+  assert.equal(controller.view().hasCache, true);
+  pending.resolve(rawSnapshot('qianchuan', qianchuanNames[0], 'account0'));
+  await flush();
+  assert.equal(controller.view().completed, 0);
+  assert.equal(notifiedBusy.at(-1), false, 'the settled tick must refresh the UI after releasing its busy guard');
+  controller.clear();
+  await runtime.advance(12000);
+  assert.equal(runtime.store.has('video-collection:automation:qianchuan:v1'), false);
+  assert.equal(controller.view().phase, 'idle');
+  assert.equal(fixture.events.filter((event) => event.type === 'switch').length, 0);
+  controller.destroy();
+});
+
+test('an old local storage error cannot allow clearing a new active queue from another tab', () => {
+  const store = new Map();
+  let storageUnavailable = false;
+  const first = loadModules({ store, globals: {
+    GM_setValue(key, value) {
+      if (storageUnavailable) throw new Error('storage unavailable');
+      store.set(key, value);
+    },
+  } });
+  const original = first.automation.create('compass', makeAdapter('compass').adapter);
+  original.start(period);
+  storageUnavailable = true;
+  original.stop();
+  assert.ok(original.view().error);
+  storageUnavailable = false;
+  original.stop();
+  assert.equal(queueState(first, 'compass').phase, 'paused');
+
+  const otherTab = loadModules({ store });
+  const remote = otherTab.automation.create('compass', makeAdapter('compass').adapter);
+  remote.start(period);
+  const active = store.get('video-collection:automation:compass:v1');
+  assert.equal(remote.view().active, true);
+  assert.throws(() => original.clear());
+  assert.equal(store.get('video-collection:automation:compass:v1'), active);
+  remote.stop();
+  original.destroy();
+  remote.destroy();
+});
+
+test('remote cache changes notify only the matching platform and destruction removes its listener', async () => {
+  const store = new Map();
+  const listeners = new Map();
+  let nextListener = 0;
+  const setRemoteValue = (key, value) => {
+    const previous = store.get(key);
+    if (value === undefined) store.delete(key);
+    else store.set(key, value);
+    for (const listener of listeners.values()) {
+      if (listener.key === key) listener.callback(key, previous, value, true);
+    }
+  };
+  const globals = {
+    GM_addValueChangeListener(key, callback) {
+      const id = nextListener++;
+      listeners.set(id, { key, callback });
+      return id;
+    },
+    GM_removeValueChangeListener(id) { listeners.delete(id); },
+    GM_deleteValue(key) { setRemoteValue(key, undefined); },
+  };
+  const first = loadModules({ store, globals });
+  let controller;
+  const notifications = [];
+  const fixture = makeAdapter('compass', { adapter: {
+    notify() { if (controller) notifications.push(controller.view().hasCache); },
+  } });
+  controller = first.automation.create('compass', fixture.adapter);
+  controller.start(period);
+  await runUntil(first, () => controller.view().completed === compassNames.length);
+  const count = notifications.length;
+  setRemoteValue('video-collection:automation:qianchuan:v1', 'unrelated-cache');
+  assert.equal(notifications.length, count);
+
+  const otherTab = loadModules({ store, globals });
+  const remote = otherTab.automation.create('compass', makeAdapter('compass').adapter);
+  remote.clear();
+  assert.equal(notifications.length, count + 1);
+  assert.equal(notifications.at(-1), false, 'the already open panel must observe remote deletion');
+  controller.destroy();
+  const afterDestroy = notifications.length;
+  setRemoteValue('video-collection:automation:compass:v1', '{invalid-json');
+  assert.equal(notifications.length, afterDestroy);
+  assert.equal(listeners.size, 1);
+  remote.destroy();
+  assert.equal(listeners.size, 0);
+});
+
+test('an in-flight transfer blocks local clearing and remote clearing stops the remaining files', async () => {
+  for (const operation of ['sync', 'download']) {
+    const runtime = loadModules();
+    const controller = runtime.automation.create('compass', makeAdapter('compass').adapter);
+    controller.start(period);
+    await runUntil(runtime, () => controller.view().completed === compassNames.length);
+    const pending = deferred();
+    const sent = [];
+    runtime.workbook[operation === 'sync' ? 'syncSnapshot' : 'downloadSnapshot'] = (source, snapshot) => {
+      sent.push(snapshot.shop.name);
+      return pending.promise;
+    };
+    const transfer = controller[operation]();
+    const rejected = assert.rejects(transfer);
+    await flush();
+    assert.deepEqual(sent, [compassNames[0]]);
+    assert.throws(() => controller.clear());
+    const otherTab = loadModules({ store: runtime.store });
+    const remote = otherTab.automation.create('compass', makeAdapter('compass').adapter);
+    remote.clear();
+    pending.resolve(operation === 'sync' ? { id: 'first-file', name: 'first.xlsx' } : 'first.xlsx');
+    await rejected;
+    assert.deepEqual(sent, [compassNames[0]], `${operation} must not continue with cached results after clearing`);
+    assert.equal(controller.view().hasCache, false);
+    assert.equal(runtime.store.has('video-collection:automation:compass:v1'), false);
+    controller.destroy();
+    remote.destroy();
+  }
+});
+
+test('failed transfers release the local clear guard without discarding archived results', async () => {
+  for (const operation of ['sync', 'download']) {
+    const runtime = loadModules();
+    const controller = runtime.automation.create('compass', makeAdapter('compass').adapter);
+    controller.start(period);
+    await runUntil(runtime, () => controller.view().completed === compassNames.length);
+    runtime.workbook[operation === 'sync' ? 'syncSnapshot' : 'downloadSnapshot'] = async () => {
+      throw new Error('transfer failed');
+    };
+    await assert.rejects(controller[operation](), /transfer failed/);
+    assert.equal(controller.view().completed, compassNames.length);
+    controller.clear();
+    assert.equal(controller.view().hasCache, false);
+    controller.destroy();
+  }
+});
+
 function navigationModule(document, location) {
   let adapter;
   const controller = { view: () => ({ active: true }) };

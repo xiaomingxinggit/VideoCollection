@@ -14,6 +14,8 @@ Run these commands from the repository root:
   navigation recovery, frozen dates, archival, stopping, ownership and offline sync.
 - `node --test tests/userscript-ui-dates.test.cjs` verifies restored queue dates
   select the correct period preset without changing the reporting dates.
+- `node --test tests/userscript-ui-clear.test.cjs` verifies automatic cache clearing,
+  confirmation, cancellation and busy/error UI states.
 - `git diff --check` detects whitespace errors before staging.
 - `git status --short --branch` confirms the branch and intended changes.
 
@@ -30,6 +32,14 @@ archived result per target. Stop mid-run and reload: completed results and the c
 dates must remain. Resume and verify the batch's sync/export includes every archived
 account, including the separate Qianchuan account with the `-6` suffix. Missing targets,
 expired login and failed requests must pause visibly without advancing.
+
+In each platform's automatic-collection card, verify Clear Automation Cache for
+paused zero-result and completed queues. Cancel must preserve the queue; confirm
+must reset progress and remove the archived results across reloads. Check that a new
+run starts at the first target, the other platform and ordinary snapshots remain,
+active operations disable clearing, storage failures stay visible, and keyboard
+Escape cancels confirmation and restores focus. Use synthetic queues for deletion
+checks so real archived results are not removed during verification.
 
 For browser verification, install the script and reload each target page. On
 Qianchuan, capture both promotion types and verify both filters. On Compass,
