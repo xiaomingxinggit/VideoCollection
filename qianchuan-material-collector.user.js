@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.8.4
+// @version      1.8.5
 // @description  自动切换指定千川账户与抖店，逐页采集视频数据，支持 Excel 导出与本地同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -951,15 +951,17 @@ const videoCollectionLiquidUi = (() => {
     .vc-launcher,
     .vc-panel {
       --vc-floating-gap: 20px;
-      --vc-default-top: clamp(
-        var(--vc-floating-gap),
-        var(--vc-preferred-top, 200px),
-        calc(100dvh - var(--vc-floating-gap) - 220px)
-      );
       position: fixed;
       z-index: 2147483600;
-      top: var(--vc-default-top);
       right: var(--vc-floating-gap);
+    }
+
+    .vc-launcher {
+      top: clamp(
+        var(--vc-floating-gap),
+        200px,
+        calc(100dvh - var(--vc-floating-gap) - 220px)
+      );
     }
 
     .vc-shell .vc-launcher.el-button {
@@ -993,8 +995,9 @@ const videoCollectionLiquidUi = (() => {
     .vc-panel {
       display: flex;
       flex-direction: column;
+      top: var(--vc-floating-gap);
       width: min(440px, calc(100vw - 40px));
-      max-height: min(720px, calc(100dvh - var(--vc-default-top) - var(--vc-floating-gap)));
+      max-height: calc(100dvh - 2 * var(--vc-floating-gap));
       overflow: hidden;
       isolation: isolate;
       background: var(--vc-glass);
@@ -1131,8 +1134,6 @@ const videoCollectionLiquidUi = (() => {
       overscroll-behavior: contain;
       scrollbar-width: thin;
       scrollbar-color: var(--vc-border-soft) transparent;
-      -webkit-mask-image: linear-gradient(to bottom, transparent 0, black 8px, black calc(100% - 10px), transparent 100%);
-      mask-image: linear-gradient(to bottom, transparent 0, black 8px, black calc(100% - 10px), transparent 100%);
     }
 
     .vc-panel-body > * { flex-shrink: 0; }
@@ -1609,9 +1610,44 @@ const videoCollectionLiquidUi = (() => {
       .vc-panel { width: calc(100vw - 24px); border-radius: 24px; }
       .vc-panel-body { padding-inline: 13px; }
       .vc-header { padding-inline: 15px 11px; }
-      .vc-workbook-grid { grid-template-columns: 1fr; }
       .vc-kpi-grid.is-quad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .vc-shell .el-segmented__item { min-width: 42px; }
+    }
+
+    @media (max-width: 380px) {
+      .vc-workbook-grid { grid-template-columns: 1fr; }
+    }
+
+    @media (max-height: 820px) {
+      .vc-header { padding-block: 10px 7px; }
+      .vc-panel-body { gap: 8px; padding-block: 4px 8px; }
+      .vc-shop { padding-block: 2px; }
+      .vc-banner, .vc-card { padding-block: 8px; }
+      .vc-card-head { margin-bottom: 6px; }
+      .vc-automation-status { margin-top: 5px; }
+      .vc-automation-actions { margin-top: 6px; }
+      .vc-automation-actions .el-button { padding-inline: 12px; }
+      .vc-panel .el-button { min-height: 32px; }
+      .vc-date-range { padding-block: 4px; }
+      .vc-workbook-item, .vc-kpi-box { padding-block: 6px; }
+      .vc-progress-track { margin-top: 6px; }
+      .vc-footer { padding-block: 6px 10px; }
+    }
+
+    @media (max-height: 680px) {
+      .vc-panel { --vc-floating-gap: 12px; }
+      .vc-panel-body { gap: 6px; }
+    }
+
+    @media (max-height: 680px) and (min-width: 420px) {
+      .vc-kpi-box {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        column-gap: 6px;
+      }
+      .vc-kpi-label { margin-bottom: 0; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1671,7 +1707,7 @@ const videoCollectionLiquidUi = (() => {
           ref="panel"
           class="vc-panel"
           :class="{ 'is-dragging': dragKind === 'panel' }"
-          :style="[{ '--vc-preferred-top': config.panelTop }, floatingStyle('panel')]"
+          :style="floatingStyle('panel')"
           role="dialog"
           aria-modal="false"
           :aria-label="config.title"
@@ -2047,6 +2083,7 @@ const videoCollectionLiquidUi = (() => {
       launcher: floatingPositionKey(options.hostId, 'launcher'),
       panel: floatingPositionKey(options.hostId, 'panel'),
     };
+    let panelResizeObserver;
 
     const app = Vue.createApp({
       data() {
@@ -2431,11 +2468,18 @@ const videoCollectionLiquidUi = (() => {
       },
       mounted() {
         window.addEventListener('resize', this.handleViewportResize);
+        if (typeof ResizeObserver === 'function') {
+          panelResizeObserver = new ResizeObserver(() => {
+            if (this.panelOpen && this.dragKind !== 'panel') this.normalizePosition('panel');
+          });
+          panelResizeObserver.observe(this.$refs.panel);
+        }
         this.storageListeners = options.subscribe?.(() => this.sync()) ?? [];
         Vue.nextTick(() => this.normalizePosition('launcher'));
       },
       beforeUnmount() {
         this.disposed = true;
+        panelResizeObserver?.disconnect();
         options.unsubscribe?.(this.storageListeners);
         window.removeEventListener('resize', this.handleViewportResize);
         window.removeEventListener('pointermove', this.moveDrag);
@@ -3320,7 +3364,6 @@ const videoCollectionSiteNavigation = (() => {
       config: {
         title: '素材采集',
         launcherLabel: '素材采集',
-        panelTop: '250px',
         downloadLabel: '导出 Excel',
       },
       initialPeriod: () => ({
@@ -4208,7 +4251,6 @@ const videoCollectionSiteNavigation = (() => {
       config: {
         title: '自营视频采集',
         launcherLabel: '自营视频采集',
-        panelTop: '300px',
         downloadLabel: '导出 Excel',
       },
       initialPeriod: () => ({

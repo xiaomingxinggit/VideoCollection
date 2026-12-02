@@ -290,14 +290,11 @@ test('shared panel removes the launcher logo and supports drag with edge snappin
   assert.deepEqual(fit({ x: 2000, y: -100 }), { x: 788, y: 12 });
 });
 
-test('floating controls use per-page defaults, fit short windows, and only persist dragged positions', () => {
-  assert.match(userscriptSource, /--vc-default-top: clamp\(\s*var\(--vc-floating-gap\),\s*var\(--vc-preferred-top, 200px\),\s*calc\(100dvh - var\(--vc-floating-gap\) - 220px\)\s*\);/);
-  assert.match(userscriptSource, /top: var\(--vc-default-top\);\s*right: var\(--vc-floating-gap\);/);
-  assert.match(userscriptSource, /max-height: min\(720px, calc\(100dvh - var\(--vc-default-top\) - var\(--vc-floating-gap\)\)\);/);
+test('floating controls fit short windows and only persist dragged positions', () => {
+  assert.match(userscriptSource, /\.vc-launcher\s*\{\s*top: clamp\(\s*var\(--vc-floating-gap\),\s*200px,\s*calc\(100dvh - var\(--vc-floating-gap\) - 220px\)\s*\);/);
+  assert.match(userscriptSource, /top: var\(--vc-floating-gap\);\s*width: [^;]+;\s*max-height: calc\(100dvh - 2 \* var\(--vc-floating-gap\)\);/);
   assert.match(userscriptSource, /\.vc-launcher,\s*\.vc-panel\s*\{ --vc-floating-gap: 12px; \}/);
-  assert.match(userscriptSource, /:style="\[\{ '--vc-preferred-top': config\.panelTop \}, floatingStyle\('panel'\)\]"/);
-  assert.match(userscriptSource, /launcherLabel: '素材采集',\s*panelTop: '250px',/);
-  assert.match(userscriptSource, /launcherLabel: '自营视频采集',\s*panelTop: '300px',/);
+  assert.match(userscriptSource, /:style="floatingStyle\('panel'\)"/);
   assert.match(userscriptSource, /positionKeyPrefix = 'video-collection-liquid-position:v2'/);
   assert.match(userscriptSource, /floatingStyle\(kind\) \{\s*const position = this\.positions\[kind\];\s*if \(!position\) return undefined;/);
   assert.equal([...userscriptSource.matchAll(/storeFloatingPosition\(positionKeys\[/g)].length, 1);
