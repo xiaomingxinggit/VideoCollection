@@ -137,12 +137,13 @@ a { color: var(--accent); }
 table { border-collapse: collapse; width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 0.5px solid #e9edf2; }
 th { background: #fafbfc; color: #56657a; font-size: 0.875rem; font-weight: 500; }
-.summary-table { min-width: 780px; }
+.summary-table { min-width: 880px; }
 .summary-table th { padding: 15px 12px; text-align: center; white-space: nowrap; }
-.summary-table th:first-child { padding-left: 24px; text-align: left; width: 190px; }
+.summary-table th:first-child { padding-left: 24px; text-align: left; width: 100px; }
 .summary-table th small { display: block; color: #65748a; font-size: 0.75rem; font-weight: 400; margin-top: 3px; }
 .summary-table tbody th { background: #fff; padding-top: 10px; padding-bottom: 10px; font-weight: 400; }
 .summary-table td { height: 56px; padding: 10px 12px; text-align: center; font-size: 0.875rem; }
+.summary-table .marker-cell { width: 160px; text-align: left; white-space: nowrap; }
 .summary-table .empty-table td { height: 150px; padding: 24px; text-align: center; vertical-align: middle; color: var(--muted); font-size: 0.875rem; font-weight: 400; }
 .summary-table .empty-table:hover { background: #fff; }
 .summary-table tbody tr:hover, .summary-table tbody tr:hover th { background: #fafcff; }
