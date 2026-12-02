@@ -1252,6 +1252,53 @@ function queryCompassShop(Xhr, id, { status = 200, st = 0, method = 'GET', url =
   return xhr;
 }
 
+function queryCompassAccount(Xhr, id, name, st = 0) {
+  const xhr = new Xhr();
+  xhr.response = { st, code: st, data: { account_id: id, account_name: name } };
+  xhr.open('GET', '/ecomauth/loginv1/get_account_info', true);
+  xhr.send();
+  return xhr;
+}
+
+test('Compass uses its matching account name regardless of which shop response arrives first', () => {
+  for (const accountFirst of [true, false]) {
+    const isolated = loadWorkbookModule();
+    const shared = isolated.module.rememberShop('shop-a', '千川店铺名');
+    const pageWindow = { XMLHttpRequest: class extends CompassListXhr { send() {} } };
+    const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
+    const shopRequest = queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+    const accountRequest = queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '罗盘店铺名');
+    const [first, second] = accountFirst ? [accountRequest, shopRequest] : [shopRequest, accountRequest];
+    first.dispatchEvent(new Event('loadend'));
+    assert.equal(collector.panelView().shopName, accountFirst ? '' : '千川店铺名');
+    queryCompassList(pageWindow.XMLHttpRequest).dispatchEvent(new Event('loadend'));
+    const earlyRun = accountFirst ? null : collector.planBatch();
+    if (earlyRun) assert.equal(earlyRun.shop.name, '千川店铺名');
+    second.dispatchEvent(new Event('loadend'));
+
+    assert.equal(collector.currentShop().key, shared.key);
+    assert.equal(collector.panelView().shopName, '罗盘店铺名');
+    const snapshot = collector.workbookSnapshot(earlyRun ?? collector.planBatch());
+    assert.equal(isolated.module.downloadCompass(snapshot), '罗盘店铺名-抖店-2026-12-02_14-30-05.xlsx');
+    assert.equal(isolated.module.shopIdentity('shop-a').name, '千川店铺名');
+  }
+});
+
+test('Compass ignores failed and older account name responses', () => {
+  const pageWindow = { XMLHttpRequest: class extends CompassListXhr { send() {} } };
+  const collector = loadCompassModule({ pageWindow });
+  queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a').dispatchEvent(new Event('loadend'));
+  const failed = queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '失败店铺名', 1);
+  failed.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.panelView().shopName, '');
+
+  const earlier = queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '旧店铺名');
+  const later = queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '新店铺名');
+  later.dispatchEvent(new Event('loadend'));
+  earlier.dispatchEvent(new Event('loadend'));
+  assert.equal(collector.panelView().shopName, '新店铺名');
+});
+
 test('Compass identifies shops from tracking XHR and resolves a name learned by Qianchuan later', () => {
   const isolated = loadWorkbookModule();
   const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
@@ -1276,6 +1323,7 @@ test('Compass switching shops clears completed rows and query templates without 
   const pageWindow = { XMLHttpRequest: class extends CompassListXhr {} };
   const collector = loadCompassModule({ pageWindow, globals: storageGlobals(isolated.store) });
   queryCompassShop(pageWindow.XMLHttpRequest, 'shop-a');
+  queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '罗盘原店铺');
   queryCompassList(pageWindow.XMLHttpRequest);
   const run = collector.planBatch();
   run.phase = 'complete';
@@ -1285,10 +1333,14 @@ test('Compass switching shops clears completed rows and query templates without 
   assert.ok(isolated.module.read('compass'));
   queryCompassShop(pageWindow.XMLHttpRequest, 'shop-b');
   assert.equal(collector.currentShop().name, '新店铺');
+  queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-a', '过时的原店铺');
+  assert.equal(collector.currentShop().name, '新店铺');
+  queryCompassAccount(pageWindow.XMLHttpRequest, 'shop-b', '罗盘新店铺');
+  assert.equal(collector.currentShop().name, '罗盘新店铺');
   assert.equal(collector.capturedTemplate(), undefined);
   assert.equal(collector.capturedBatch(), undefined);
   assert.equal(isolated.module.read('compass'), null);
-  assert.equal(collector.workbookSnapshot(run).shop.name, '原店铺');
+  assert.equal(collector.workbookSnapshot(run).shop.name, '罗盘原店铺');
   assert.equal(collector.workbookSnapshot(run).scope, run.scope);
 });
 

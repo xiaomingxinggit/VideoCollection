@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.7.15
+// @version      1.7.16
 // @description  采集千川素材与抖店自营视频，支持单页 Excel 导出与本地计算页面同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -2674,6 +2674,7 @@ const videoCollectionLiquidUi = (() => {
   const pagePath = '/shop/video/self';
   const listPath = '/compass_api/shop/video/overview/video_list';
   const shopInfoPath = '/business_api/home/unify_track';
+  const accountInfoPath = '/ecomauth/loginv1/get_account_info';
   const pageWindow = typeof unsafeWindow === 'object' && unsafeWindow ? unsafeWindow : window;
   const minWatchCount = 20000;
   const maxPages = 500;
@@ -2748,12 +2749,14 @@ const videoCollectionLiquidUi = (() => {
   let shop;
   let shopPending = false;
   let latestShopSequence = 0;
+  let latestAccountSequence = 0;
   let nextSequence = 1;
   let batch;
   let selectedPeriod = currentMonthPeriod();
   let periodAutomatic = true;
   let dateError = '';
   let updatePanel = () => {};
+  const accountShopNames = new Map();
   const requests = new WeakMap();
   const replayRequests = new WeakSet();
 
@@ -2775,7 +2778,19 @@ const videoCollectionLiquidUi = (() => {
   }
 
   function currentShop() {
-    return shopPending ? null : videoCollectionWorkbook.resolveShop(shop);
+    if (shopPending || !shop) return null;
+    const name = accountShopNames.get(shop.key);
+    return name ? { ...shop, name } : videoCollectionWorkbook.resolveShop(shop);
+  }
+
+  function captureAccountInfo(request, result) {
+    if (request.sequence !== latestAccountSequence || !onSelfVideoPage() || !succeeded(result)) return;
+    const data = result.json.data;
+    const identity = videoCollectionWorkbook.shopIdentity(data?.account_id);
+    const name = typeof data?.account_name === 'string' ? data.account_name.trim() : '';
+    if (!identity || !name) return;
+    accountShopNames.set(identity.key, name);
+    updatePanel();
   }
 
   function captureShopInfo(request, result) {
@@ -2915,8 +2930,9 @@ const videoCollectionLiquidUi = (() => {
       if (url) requests.set(xhr, { url, headers: [] });
       else if (onSelfVideoPage() && String(args[0]).toUpperCase() === 'GET') {
         const infoUrl = new URL(args[1], location.href);
-        if (infoUrl.origin === origin && infoUrl.pathname === shopInfoPath) {
-          requests.set(xhr, { kind: 'shop' });
+        if (infoUrl.origin === origin) {
+          if (infoUrl.pathname === shopInfoPath) requests.set(xhr, { kind: 'shop' });
+          else if (infoUrl.pathname === accountInfoPath) requests.set(xhr, { kind: 'account' });
         }
       }
     } catch {
@@ -2944,6 +2960,9 @@ const videoCollectionLiquidUi = (() => {
         shopPending = true;
         updatePanel();
         listener = () => captureShopInfo(request, readXhr(xhr));
+      } else if (request.kind === 'account') {
+        latestAccountSequence = request.sequence;
+        listener = () => captureAccountInfo(request, readXhr(xhr));
       } else {
         const candidate = readTemplate(request, args[0], xhr.withCredentials);
         if (candidate) listener = () => saveTemplate(candidate, readXhr(xhr));
@@ -3183,9 +3202,11 @@ const videoCollectionLiquidUi = (() => {
   }
 
   function workbookSnapshot(run) {
+    const name = run.shop && !shopPending && run.shop.key === shop?.key
+      ? accountShopNames.get(run.shop.key) : '';
     return {
       scope: run.scope,
-      shop: run.shop,
+      shop: name ? { ...run.shop, name } : run.shop,
       startDate: run.startDate,
       endDate: run.endDate,
       scanned: run.scanned,
