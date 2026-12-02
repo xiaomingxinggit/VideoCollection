@@ -15,13 +15,47 @@ const row = (title, spend, impressions) => ({ title, marker: detectMarker(title)
 const file = (id, platform, rows) => ({ id, name: `${id}.xlsx`, platform, rows, sheetName: '明细', ignoredSheets: [] });
 
 test('recognizes all markers and equivalent spellings without assigning ambiguous titles', () => {
-  const spellings = ['ww', '++', '^w^', "⸝⸝'ᜊ'⸝⸝", '< 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑'];
+  const spellings = ['ww', '++', '^w^', "⸝⸝'ᜊ'⸝⸝", '< 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑', '0v0', ':)'];
   spellings.forEach((marker, index) => assert.equal(detectMarker(`示例视频 ${marker} #话题`), MARKERS[index]));
   assert.equal(detectMarker('示例＋＋#话题'), MARKERS[1]);
   assert.equal(detectMarker('示例<3#话题'), MARKERS[4]);
   assert.equal(detectMarker('示例⁃⩊⁃#话题'), MARKERS[7]);
   assert.equal(detectMarker('没有记号'), '未分类');
   assert.equal(detectMarker('示例 ww ++'), '未分类');
+  assert.equal(detectMarker('示例 0v0 :)'), '未分类');
+});
+
+test('excludes blocked titles from both platforms while counting new markers and preserving source data', () => {
+  const excludedTitles = ['排除 ๑>ᴗO๑', '排除 ⁃ ⩊ ⁃', '排除 ⁃⩊⁃', '排除 ⁃  ⩊   ⁃', '混合 ww ๑>ᴗO๑', '混合 :) ⁃ ⩊ ⁃'];
+  const files = [
+    file('qc', 'qianchuan', [...excludedTitles.map(title => row(title, 50000, 3000000)), row('正常 0v0', 1000, 20000), row('正常 ww', 2000, 35000)]),
+    file('dy', 'douyin', [...excludedTitles.map(title => row(title, 0, 4000000)), row('正常 0v0', 0, 40000), row('正常 :)', 0, 100000), row('未识别标题', 0, 20000)]),
+  ];
+  const original = structuredClone(files);
+  const result = compute(files);
+  assert.equal(result.rawRowCount, 17);
+  assert.equal(result.excludedRowCount, 12);
+  assert.deepEqual(result.videos.map(video => video.title), ['正常 0v0', '正常 ww', '正常 :)', '未识别标题']);
+  assert.deepEqual(result.groups.map(group => group.marker), ['ww', '0v0', ':)', '未分类']);
+  assert.equal(result.totals.videoCount, 4);
+  assert.equal(result.totals.spend, 3000);
+  assert.equal(result.totals.impressions, 195000);
+  assert.deepEqual(result.totals.spendBands, [1, 1, 0, 0, 0, 0]);
+  assert.deepEqual(result.totals.impressionBands, [1, 2, 1, 0, 0, 0]);
+  assert.equal(result.totals.belowSpend, 2);
+  assert.equal(result.matchedCount, 1);
+  assert.equal(result.douyinOnlyCount, 2);
+  assert.equal(result.qianchuanOnlyCount, 1);
+  assert.equal(result.upgradedCount, 1);
+  assert.deepEqual(files, original);
+});
+
+test('returns empty statistics when all imported titles are excluded', () => {
+  const result = compute([
+    file('qc', 'qianchuan', [row('排除 ๑>ᴗO๑', 1000, 20000)]),
+    file('dy', 'douyin', [row('排除 ⁃ ⩊ ⁃', 0, 35000)]),
+  ]);
+  assert.deepEqual(result, { ...compute([]), rawRowCount: 2, excludedRowCount: 2 });
 });
 
 test('parses only the raw data sheet, preserving source rows and optional provenance', () => {

@@ -3,8 +3,9 @@ import * as XLSX from 'xlsx';
 export type Platform = 'qianchuan' | 'douyin';
 export type DuplicateMode = 'max' | 'sum';
 
-export const MARKERS = ['ww', '++ / ＋＋', '^w^', "⸝⸝'ᜊ'⸝⸝", '<3 / < 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑', '未分类'];
-const markerPatterns = [/ww/, /\+\+|＋＋/, /\^w\^/, /⸝⸝'ᜊ'⸝⸝/, /<\s*3/, /\^\^/, /kk/, /⁃\s*⩊\s*⁃/, /๑>ᴗO๑/];
+export const MARKERS = ['ww', '++ / ＋＋', '^w^', "⸝⸝'ᜊ'⸝⸝", '<3 / < 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑', '0v0', ':)', '未分类'];
+const excludedMarkerPatterns = [/⁃\s*⩊\s*⁃/, /๑>ᴗO๑/];
+const markerPatterns = [/ww/, /\+\+|＋＋/, /\^w\^/, /⸝⸝'ᜊ'⸝⸝/, /<\s*3/, /\^\^/, /kk/, ...excludedMarkerPatterns, /0v0/, /:\)/];
 
 export function detectMarker(title: string): string {
   const matches = markerPatterns.flatMap((pattern, index) => pattern.test(title) ? [MARKERS[index]] : []);
@@ -227,6 +228,7 @@ export interface ComputationResult {
   groups: GroupSummary[];
   totals: GroupSummary;
   rawRowCount: number;
+  excludedRowCount: number;
   matchedCount: number;
   douyinOnlyCount: number;
   qianchuanOnlyCount: number;
@@ -254,9 +256,14 @@ function addVideo(summary: GroupSummary, video: MergedVideo): void {
 
 export function compute(files: SourceFile[], options: { douyinDuplicate: DuplicateMode } = { douyinDuplicate: 'max' }): ComputationResult {
   const byTitle = new Map<string, MergedVideo>();
+  let excludedRowCount = 0;
   for (const file of files) {
     for (const row of file.rows) {
       const title = row.title.trim();
+      if (excludedMarkerPatterns.some(pattern => pattern.test(title))) {
+        excludedRowCount += 1;
+        continue;
+      }
       let video = byTitle.get(title);
       if (!video) {
         video = {
@@ -296,6 +303,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
     groups: MARKERS.flatMap((marker) => groups.has(marker) ? [groups.get(marker)!] : []),
     totals,
     rawRowCount: files.reduce((sum, file) => sum + file.rows.length, 0),
+    excludedRowCount,
     matchedCount: videos.filter((video) => video.qianchuanRows > 0 && video.douyinRows > 0).length,
     douyinOnlyCount: videos.filter((video) => video.qianchuanRows === 0).length,
     qianchuanOnlyCount: videos.filter((video) => video.douyinRows === 0).length,
