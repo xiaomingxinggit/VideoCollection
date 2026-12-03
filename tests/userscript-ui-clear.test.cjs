@@ -4,16 +4,17 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function mountPanel(overrides = {}) {
+function mountPanel(overrides = {}, viewOverrides = {}) {
   const filename = path.join(__dirname, '..', 'qianchuan-material-collector.user.js');
   const userscript = fs.readFileSync(filename, 'utf8');
   const opening = userscript.indexOf('const videoCollectionLiquidUi = (() => {');
   const closing = userscript.indexOf('\n})();', opening) + '\n})();'.length;
   const view = {
-    startDate: '2026-11-01', endDate: '2026-11-30', running: false,
-    automation: { active: false, busy: false, hasCache: true, hasResults: false, completed: 0, total: 4, phase: 'paused' },
+    startDate: '2026-11-01', endDate: '2026-11-30', running: false, startDisabled: false,
+    ...viewOverrides,
+    automation: { active: false, busy: false, hasCache: true, hasResults: false, completed: 0, total: 4, phase: 'paused', ...viewOverrides.automation },
   };
-  const calls = { clear: 0, start: 0, automaticStart: 0, download: 0, automaticDownload: 0, sync: 0, automaticSync: 0 };
+  const calls = { clear: 0, start: 0, automaticStart: 0, download: 0, automaticDownload: 0, sync: 0, automaticSync: 0, applyDates: 0 };
   const focused = [];
   let component;
   let state;
@@ -36,13 +37,21 @@ function mountPanel(overrides = {}) {
             for (const [name, getter] of Object.entries(component.computed)) {
               Object.defineProperty(state, name, { get: getter.bind(state) });
             }
-            state.$refs = Object.fromEntries(['automaticClearButton', 'automaticStartButton', 'automaticClearCancel', 'closeButton', 'launcher']
+            state.$refs = Object.fromEntries(['automaticClearButton', 'automaticClearCancel', 'closeButton', 'launcher']
               .map((name) => [name, { $el: { focus: () => focused.push(name) } }]));
+            for (const name of ['pageTab', 'automaticTab']) state.$refs[name] = { focus: () => focused.push(name) };
+            for (const [name, visible, disabled] of [
+              ['startButton', () => !view.running, () => view.startDisabled || view.automation.active],
+              ['pauseButton', () => view.running, () => view.pauseDisabled || view.automation.active],
+              ['automaticStartButton', () => !view.automation.active, () => state.automaticBusy || state.automaticClearConfirm],
+              ['automaticStopButton', () => view.automation.active, () => false],
+            ]) {
+              const element = { focus: () => focused.push(name) };
+              Object.defineProperty(element, 'disabled', { get: disabled });
+              Object.defineProperty(state.$refs, name, { get: () => visible() ? { $el: element } : undefined });
+            }
             Object.defineProperty(state.$refs.automaticClearButton.$el, 'disabled', {
               get: () => state.automaticBusy || !view.automation.hasCache,
-            });
-            Object.defineProperty(state.$refs.automaticStartButton.$el, 'disabled', {
-              get: () => state.automaticBusy || state.automaticClearConfirm,
             });
             state.panelOpen = true;
             return state;
@@ -59,6 +68,7 @@ function mountPanel(overrides = {}) {
     getView: () => view,
     isVisible: () => true,
     start: () => { calls.start++; },
+    applyDates: () => { calls.applyDates++; },
     startAutomatic: () => { calls.automaticStart++; },
     download: () => { calls.download++; },
     downloadAutomatic: () => { calls.automaticDownload++; },
@@ -178,4 +188,60 @@ test('an unfinished automatic export prevents clearing and duplicate exports', a
   assert.equal(state.automaticDownloading, false);
   state.requestAutomaticClear();
   assert.equal(state.automaticClearConfirm, true);
+});
+
+test('switching tabs and using navigation keys preserves dates without starting collection', () => {
+  const { state, calls, focused } = mountPanel();
+  const dates = [state.dateStart, state.dateEnd];
+  state.activePreset = 'previousMonth';
+  state.selectTab('automatic');
+  assert.equal(state.activeTab, 'automatic');
+  assert.equal(focused.at(-1), 'automaticTab');
+  for (const [key, expected] of [['ArrowLeft', 'page'], ['End', 'automatic'], ['Home', 'page'], ['ArrowRight', 'automatic']]) {
+    let prevented = false;
+    state.handleTabKeydown({ key, preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(state.activeTab, expected);
+    assert.equal(focused.at(-1), expected === 'page' ? 'pageTab' : 'automaticTab');
+  }
+  state.handleTabKeydown({ key: 'Tab', preventDefault() { assert.fail('Tab navigation must remain native'); } });
+  assert.deepEqual([state.dateStart, state.dateEnd], dates);
+  assert.equal(state.activePreset, 'previousMonth');
+  assert.ok(Object.values(calls).every((count) => count === 0));
+});
+
+test('opening the panel focuses an action in the selected tab and restores an active queue', () => {
+  const { state, view, calls, focused } = mountPanel({}, { automation: { active: true, phase: 'collecting' } });
+  assert.equal(state.activeTab, 'automatic');
+  state.closePanel();
+  state.openPanel();
+  assert.equal(focused.at(-1), 'automaticStopButton');
+  Object.assign(view.automation, { active: false, phase: 'paused' });
+  state.selectTab('page');
+  state.closePanel();
+  state.openPanel();
+  assert.equal(state.activeTab, 'page');
+  assert.equal(focused.at(-1), 'startButton');
+  state.selectTab('automatic');
+  state.closePanel();
+  state.openPanel();
+  assert.equal(focused.at(-1), 'automaticStartButton');
+  assert.ok(Object.values(calls).every((count) => count === 0));
+});
+
+test('clear confirmation keeps its tab visible until canceled and then unlocks navigation', () => {
+  const { state, calls, focused } = mountPanel();
+  state.selectTab('automatic');
+  state.requestAutomaticClear();
+  state.selectTab('page');
+  state.handleTabKeydown({ key: 'Home', preventDefault() {} });
+  assert.equal(state.activeTab, 'automatic');
+  assert.equal(focused.at(-1), 'automaticClearCancel');
+  state.handleEscape({ stopPropagation() {} });
+  assert.equal(state.automaticClearConfirm, false);
+  assert.equal(focused.at(-1), 'automaticClearButton');
+  state.selectTab('page');
+  assert.equal(state.activeTab, 'page');
+  assert.equal(focused.at(-1), 'pageTab');
+  assert.equal(calls.clear, 0);
 });

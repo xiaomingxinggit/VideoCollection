@@ -175,6 +175,61 @@ test('automatic collection uses only the exact platform allowlists and preserves
   }
 });
 
+test('target list follows archived progress through collection, pause and completion without mutating storage', async () => {
+  for (const [source, names] of [['qianchuan', qianchuanNames], ['compass', compassNames]]) {
+    const store = new Map();
+    let writes = 0;
+    const runtime = loadModules({ store, globals: {
+      GM_setValue(key, value) { writes++; store.set(key, value); },
+    } });
+    const pending = deferred();
+    let collectingSecond = false;
+    let collectionCount = 0;
+    const fixture = makeAdapter(source, { adapter: {
+      collect(selectedPeriod) {
+        const index = collectionCount++;
+        if (index === 1) {
+          collectingSecond = true;
+          return pending.promise;
+        }
+        const target = collectingSecond ? index - 1 : index;
+        return rawSnapshot(source, names[target], `account${target}`, selectedPeriod);
+      },
+    } });
+    const controller = runtime.automation.create(source, fixture.adapter);
+    const readItems = () => {
+      const stored = [...store.entries()];
+      const writeCount = writes;
+      const items = JSON.parse(JSON.stringify(controller.view().items));
+      assert.equal(writes, writeCount, 'rendering progress must not write storage');
+      assert.deepEqual([...store.entries()], stored);
+      assert.deepEqual(items.map((item) => item.name), names);
+      for (const item of items) assert.deepEqual(Object.keys(item).sort(), ['label', 'name', 'state']);
+      return items;
+    };
+    assert.ok(readItems().every((item) => item.state === 'waiting'));
+    controller.start(period);
+    await runUntil(runtime, () => collectingSecond, source);
+    let items = readItems();
+    assert.equal(items[0].state, 'done');
+    assert.equal(items[1].state, 'active');
+    assert.equal(items[1].label, '采集中');
+    assert.ok(items.slice(2).every((item) => item.state === 'waiting'));
+    assert.equal(queueState(runtime, source).results.length, 1);
+    controller.stop();
+    pending.resolve(rawSnapshot(source, names[1], 'account1'));
+    await flush();
+    items = readItems();
+    assert.equal(items[0].state, 'done');
+    assert.equal(items[1].state, 'paused');
+    assert.equal(items[1].label, '已暂停');
+    controller.start(period);
+    await runUntil(runtime, () => controller.view().completed === names.length, source);
+    assert.ok(readItems().every((item) => item.state === 'done' && item.label === '已完成'));
+    controller.destroy();
+  }
+});
+
 test('navigation resumes the owned queue with the originally selected dates', async () => {
   const initial = loadModules();
   const fixture = makeAdapter('qianchuan', { initialName: 'another-account' });

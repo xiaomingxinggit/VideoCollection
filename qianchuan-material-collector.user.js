@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.8.5
+// @version      1.8.6
 // @description  自动切换指定千川账户与抖店，逐页采集视频数据，支持 Excel 导出与本地同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -816,9 +816,16 @@ const videoCollectionAutomation = (() => {
       if (active) status = owned ? `${state.phase === 'collecting' ? '采集' : state.phase === 'preparing' ? '准备' : '切换'} ${index + 1}/${names.length} ${currentName}` : '另一个页面正在批量采集';
       else if (state?.phase === 'complete') status = `已完成 ${names.length}/${names.length}`;
       else if (state?.phase === 'paused' || localError || locallyStopped) status = `已暂停 ${index}/${names.length}`;
+      const phase = localError || locallyStopped ? 'paused' : state?.phase || 'idle';
+      const items = names.map((name, targetIndex) => {
+        if (targetIndex < index) return { name, state: 'done', label: '已完成' };
+        if (targetIndex === index && active) return { name, state: 'active', label: phase === 'collecting' ? '采集中' : phase === 'preparing' ? '准备中' : '切换中' };
+        if (targetIndex === index && phase === 'paused') return { name, state: 'paused', label: '已暂停' };
+        return { name, state: 'waiting', label: '待采集' };
+      });
       return { active, owned, busy: busy || transfers > 0, hasCache, index, total: names.length, currentName, completed: index,
         hasResults: index > 0, status, error, period: state?.period || null,
-        phase: localError || locallyStopped ? 'paused' : state?.phase || 'idle' };
+        phase, items };
     }
 
     async function transfer(action, emptyMessage) {
@@ -894,21 +901,29 @@ const videoCollectionLiquidUi = (() => {
     [hidden] { display: none !important; }
 
     .vc-shell {
-      --vc-accent: #007aff;
-      --vc-accent-strong: #0062d6;
-      --vc-accent-soft: rgb(0 122 255 / 14%);
-      --vc-glass: rgb(255 255 255 / 22%);
-      --vc-glass-strong: rgb(255 255 255 / 44%);
-      --vc-standard: rgb(255 255 255 / 24%);
+      --vc-accent: #2563eb;
+      --vc-accent-ink: #1e40af;
+      --vc-accent-strong: #1d4ed8;
+      --vc-accent-soft: rgb(37 99 235 / 10%);
+      --vc-info-bg: #eaf1ff;
+      --vc-primary-text: #fff;
+      --vc-glass: rgb(255 255 255 / 82%);
+      --vc-glass-strong: rgb(255 255 255 / 94%);
+      --vc-opaque: #f8fafc;
+      --vc-standard: rgb(255 255 255 / 78%);
       --vc-control: rgb(15 23 42 / 4.5%);
-      --vc-control-hover: rgb(255 255 255 / 58%);
-      --vc-border: rgb(255 255 255 / 35%);
-      --vc-border-soft: rgb(15 23 42 / 6%);
+      --vc-control-hover: rgb(15 23 42 / 7%);
+      --vc-border: rgb(255 255 255 / 92%);
+      --vc-border-soft: rgb(15 23 42 / 8%);
       --vc-text: #0b1120;
       --vc-muted: #475569;
+      --vc-success: #076047;
+      --vc-success-bg: #e7f5ed;
+      --vc-danger: #9f281f;
+      --vc-danger-bg: #fff0ed;
       --vc-warning: #92400e;
-      --vc-warning-bg: rgb(245 158 11 / 16%);
-      --vc-shadow: 0 30px 70px -12px rgb(15 23 42 / 20%), 0 4px 18px rgb(15 23 42 / 5%);
+      --vc-warning-bg: #fff4d9;
+      --vc-shadow: 0 24px 60px rgb(15 23 42 / 14%), inset 0 1px 0 rgb(255 255 255 / 95%);
       --vc-card-shadow: none;
       --el-color-primary: var(--vc-accent);
       --el-color-primary-dark-2: var(--vc-accent-strong);
@@ -928,21 +943,29 @@ const videoCollectionLiquidUi = (() => {
     }
 
     .vc-shell.dark {
-      --vc-accent: #0a84ff;
-      --vc-accent-strong: #409cff;
-      --vc-accent-soft: rgb(10 132 255 / 22%);
-      --vc-glass: rgb(16 22 34 / 30%);
-      --vc-glass-strong: rgb(255 255 255 / 13%);
-      --vc-standard: rgb(255 255 255 / 5.5%);
-      --vc-control: rgb(0 0 0 / 20%);
-      --vc-control-hover: rgb(255 255 255 / 16%);
+      --vc-accent: #8bbdff;
+      --vc-accent-ink: #8bbdff;
+      --vc-accent-strong: #abcfff;
+      --vc-accent-soft: rgb(139 189 255 / 14%);
+      --vc-info-bg: #24394f;
+      --vc-primary-text: #102034;
+      --vc-glass: rgb(22 28 42 / 90%);
+      --vc-glass-strong: #263244;
+      --vc-opaque: #151b28;
+      --vc-standard: rgb(255 255 255 / 5%);
+      --vc-control: rgb(255 255 255 / 6%);
+      --vc-control-hover: rgb(255 255 255 / 10%);
       --vc-border: rgb(255 255 255 / 14%);
       --vc-border-soft: rgb(255 255 255 / 8%);
       --vc-text: #f8fafc;
-      --vc-muted: #a1b0c5;
+      --vc-muted: #b7c4d8;
+      --vc-success: #83e3ba;
+      --vc-success-bg: #183d32;
+      --vc-danger: #ffb4ab;
+      --vc-danger-bg: #4b2c30;
       --vc-warning: #fcd34d;
-      --vc-warning-bg: rgb(245 158 11 / 20%);
-      --vc-shadow: 0 32px 76px -10px rgb(0 0 0 / 58%), 0 4px 20px rgb(0 0 0 / 32%);
+      --vc-warning-bg: #46381f;
+      --vc-shadow: 0 28px 70px rgb(0 0 0 / 50%), inset 0 1px 0 rgb(255 255 255 / 10%);
       --vc-card-shadow: none;
       --el-bg-color-overlay: rgb(22 29 44 / 92%);
       color-scheme: dark;
@@ -996,16 +1019,16 @@ const videoCollectionLiquidUi = (() => {
       display: flex;
       flex-direction: column;
       top: var(--vc-floating-gap);
-      width: min(440px, calc(100vw - 40px));
+      width: min(420px, calc(100vw - 40px));
       max-height: calc(100dvh - 2 * var(--vc-floating-gap));
       overflow: hidden;
       isolation: isolate;
       background: var(--vc-glass);
       border: 0.5px solid var(--vc-border);
-      border-radius: 28px;
+      border-radius: 22px;
       box-shadow: var(--vc-shadow);
-      backdrop-filter: blur(28px) saturate(210%) brightness(1.05);
-      -webkit-backdrop-filter: blur(28px) saturate(210%) brightness(1.05);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
     }
 
     .vc-shell.dark .vc-panel,
@@ -1041,8 +1064,8 @@ const videoCollectionLiquidUi = (() => {
       flex: 0 0 auto;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      padding: 15px 16px 10px 18px;
+      gap: 10px;
+      padding: 18px 18px 12px;
       cursor: grab;
       touch-action: none;
       user-select: none;
@@ -1062,23 +1085,26 @@ const videoCollectionLiquidUi = (() => {
       display: grid;
       grid-template-columns: auto 1fr;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       min-width: 0;
     }
 
     .vc-title-mark {
-      width: 6px;
-      height: 20px;
-      background: linear-gradient(180deg, #60a5fa, var(--vc-accent));
-      border-radius: 999px;
-      box-shadow: 0 0 12px rgb(37 99 235 / 35%);
+      width: 4px;
+      height: 18px;
+      background: var(--vc-accent);
+      border-radius: 4px;
     }
+
+    .vc-heading-copy { min-width: 0; }
+    .vc-shop-name { margin: 3px 0 0; overflow: hidden; color: var(--vc-muted); font-size: 12px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 
     .vc-header h2 {
       margin: 0;
       overflow: hidden;
       font-size: 16px;
       font-weight: 700;
+      line-height: 1.3;
       letter-spacing: -.01em;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -1086,50 +1112,32 @@ const videoCollectionLiquidUi = (() => {
 
     .vc-header-actions {
       display: flex;
+      flex: 0 0 auto;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
     }
 
-    .vc-shell .el-segmented {
-      --el-segmented-bg-color: var(--vc-control);
-      --el-segmented-item-selected-bg-color: var(--vc-glass-strong);
-      --el-segmented-item-selected-color: var(--vc-text);
-      --el-border-radius-base: 999px;
-      padding: 2.5px;
-      border: 1px solid var(--vc-border-soft);
-      border-radius: 999px;
-    }
-
-    .vc-shell .el-segmented__item {
-      min-width: 46px;
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      transition: transform 100ms ease-out;
-    }
-
-    .vc-shell .el-segmented__item:active {
-      transform: scale(.96);
-    }
-
-    .vc-shell .vc-close.el-button {
-      width: 30px;
-      height: 30px;
-      min-height: 30px;
+    .vc-shell .vc-close.el-button,
+    .vc-shell .vc-theme-toggle.el-button {
+      flex: 0 0 auto;
+      width: 32px;
+      height: 32px;
+      min-height: 32px;
+      margin-left: 0;
       padding: 0;
       color: var(--vc-muted);
       background: var(--vc-glass-strong);
       border: 1px solid var(--vc-border-soft);
-      font-size: 18px;
+      font-size: 16px;
       font-weight: 400;
     }
 
     .vc-panel-body {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 12px;
       min-height: 0;
-      padding: 6px 16px 12px;
+      padding: 0 18px 12px;
       overflow: auto;
       overscroll-behavior: contain;
       scrollbar-width: thin;
@@ -1138,75 +1146,38 @@ const videoCollectionLiquidUi = (() => {
 
     .vc-panel-body > * { flex-shrink: 0; }
 
-    .vc-shop {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr);
-      gap: 4px 10px;
-      margin: 0;
-      padding: 4px 2px;
-      line-height: 1.5;
-    }
-
-    .vc-shop dt {
-      color: var(--vc-muted);
-      font-size: 12.5px;
-    }
-
-    .vc-shop dd {
-      min-width: 0;
-      margin: 0;
-      color: var(--vc-text);
-      font-size: 13px;
-      font-weight: 600;
-      overflow-wrap: anywhere;
-      user-select: text;
-    }
-
-    /* Merged Status Banner */
     .vc-banner {
       display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 11px 13px;
-      border-radius: 18px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 9px 12px;
+      border-radius: 14px;
       transition: background 0.2s ease, color 0.2s ease;
     }
 
     .vc-banner.waiting {
-      background: rgb(245 158 11 / 16%);
-      color: #92400e;
-    }
-    .dark .vc-banner.waiting {
-      background: rgb(245 158 11 / 20%);
-      color: #fcd34d;
+      background: var(--vc-warning-bg);
+      color: var(--vc-warning);
     }
 
     .vc-banner.ready,
     .vc-banner.done {
-      background: rgb(16 185 129 / 16%);
-      color: #065f46;
-    }
-    .dark .vc-banner.ready,
-    .dark .vc-banner.done {
-      background: rgb(16 185 129 / 20%);
-      color: #6ee7b7;
+      background: var(--vc-success-bg);
+      color: var(--vc-success);
     }
 
     .vc-banner.collecting {
-      background: rgb(0 122 255 / 16%);
-      color: #0051b3;
-    }
-    .dark .vc-banner.collecting {
-      background: rgb(10 132 255 / 22%);
-      color: #93c5fd;
+      background: var(--vc-info-bg);
+      color: var(--vc-accent-ink);
     }
 
     .vc-banner-dot {
       position: relative;
       flex-shrink: 0;
-      width: 8px;
-      height: 8px;
-      margin-top: 5px;
+      width: 7px;
+      height: 7px;
       background: currentColor;
       border-radius: 50%;
     }
@@ -1226,54 +1197,31 @@ const videoCollectionLiquidUi = (() => {
       75%, 100% { transform: scale(1.85); opacity: 0; }
     }
 
-    .vc-banner-copy { min-width: 0; flex: 1; }
-    .vc-banner-title { font-size: 13px; font-weight: 700; line-height: 1.35; }
-    .vc-banner-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 4px;
-    }
-    .vc-banner-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 2px 8px;
-      background: rgb(255 255 255 / 55%);
-      border-radius: 999px;
-      font-size: 11.5px;
-      font-weight: 600;
-      color: var(--vc-text);
-    }
-    .dark .vc-banner-pill { background: rgb(255 255 255 / 10%); }
-    .vc-banner-pill[data-state="ready"] .vc-state-dot,
-    .vc-banner-pill[data-state="done"] .vc-state-dot { color: #10b981; }
-    .vc-banner-pill[data-state="waiting"] .vc-state-dot { color: #94a3b8; }
-    .vc-banner-pill[data-state="active"] .vc-state-dot { color: var(--vc-accent); }
-    .vc-banner-desc {
-      margin-top: 2px;
-      font-size: 11.5px;
-      letter-spacing: .01em;
-      line-height: 1.4;
-      opacity: .9;
-      overflow-wrap: anywhere;
-    }
-    .vc-banner-note {
-      margin-top: 5px;
-      padding-top: 5px;
-      border-top: 1px solid rgb(15 23 42 / 8%);
-      font-size: 11px;
-      line-height: 1.4;
-      opacity: .85;
-      overflow-wrap: anywhere;
-    }
-    .dark .vc-banner-note { border-top-color: rgb(255 255 255 / 10%); }
+    .vc-banner-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .vc-banner-title { font-size: 12px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
+    .vc-status-notes { display: grid; gap: 5px; min-width: 0; }
+    .vc-status-notes p { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .vc-banner-desc, .vc-banner-note { color: var(--vc-muted); }
+    .vc-feedback-error { color: var(--vc-danger); }
+    .vc-feedback-message { color: var(--vc-success); }
+    .vc-source-progress { display: flex; flex-wrap: wrap; gap: 5px 10px; color: var(--vc-muted); font-size: 12px; }
+    .vc-source-progress [data-state="done"], .vc-source-progress [data-state="ready"] { color: var(--vc-success); }
+    .vc-source-progress [data-state="active"] { color: var(--vc-accent-ink); }
 
-    /* Inner Card */
+    .vc-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px; padding: 3px; border: 1px solid var(--vc-border-soft); border-radius: 999px; background: var(--vc-control); }
+    .vc-tab { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; min-width: 0; min-height: 34px; padding: 7px 10px; border: 0; border-radius: 999px; color: var(--vc-muted); background: transparent; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: background 150ms ease, transform 100ms ease; }
+    .vc-tab[aria-selected="true"] { color: var(--vc-text); background: var(--vc-glass-strong); font-weight: 600; box-shadow: 0 2px 6px rgb(15 23 42 / 8%); }
+    .vc-tab:active:not(:disabled) { transform: scale(.97); }
+    .vc-tab:disabled { opacity: .55; cursor: not-allowed; }
+    .vc-tab-count { font-size: 12px; font-variant-numeric: tabular-nums; }
+    .vc-tab-stage { height: 260px; min-height: 0; }
+    .vc-tab-panel { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vc-border-soft) transparent; }
+    .vc-tab-panel > .vc-card { flex: 0 0 auto; }
+
     .vc-card {
       background: var(--vc-standard);
       border: 1px solid var(--vc-border-soft);
-      border-radius: 18px;
+      border-radius: 14px;
       padding: 12px 14px;
       box-shadow: var(--vc-card-shadow);
     }
@@ -1282,13 +1230,14 @@ const videoCollectionLiquidUi = (() => {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 8px;
       margin-bottom: 10px;
     }
 
     .vc-card-title {
-      color: var(--vc-muted);
-      font-size: 12.5px;
+      color: var(--vc-text);
+      font-size: 13px;
       font-weight: 600;
     }
 
@@ -1299,21 +1248,35 @@ const videoCollectionLiquidUi = (() => {
       text-align: right;
     }
 
-    .vc-automation-head, .vc-automation-actions {
+    .vc-automation-head, .vc-automation-actions, .vc-confirm-actions {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
       gap: 8px;
     }
 
+    .vc-tab-panel > .vc-automation-card { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .vc-automation-card > :not(.vc-target-list) { flex-shrink: 0; }
     .vc-automation-head { justify-content: space-between; }
-    .vc-automation-count { color: var(--vc-muted); font-variant-numeric: tabular-nums; }
-    .vc-automation-status { margin: 8px 0 0; font-size: 12.5px; overflow-wrap: anywhere; }
-    .vc-automation-actions { margin-top: 10px; }
-    .vc-automation-actions .el-button { margin-left: 0; }
-    .vc-automation-confirm { margin-top: 10px; padding: 12px; border-radius: 12px; background: var(--el-bg-color-overlay); }
-    .vc-automation-confirm p { margin: 0; font-size: 12.5px; line-height: 1.7; }
-    .dark .vc-automation-clear.el-button { --el-button-bg-color: var(--el-bg-color-overlay); --el-button-hover-bg-color: var(--el-bg-color-overlay); }
+    .vc-automation-count { margin: 3px 0 0; color: var(--vc-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .vc-automation-period { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; color: var(--vc-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .vc-edit-period { min-height: 28px; padding: 3px 6px; border: 0; border-radius: 6px; color: var(--vc-accent-ink); background: transparent; font: inherit; cursor: pointer; }
+    .vc-edit-period:hover:not(:disabled) { background: var(--vc-accent-soft); }
+    .vc-edit-period:disabled { color: var(--vc-muted); opacity: .55; cursor: not-allowed; }
+    .vc-automation-status { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .vc-automation-status[role="alert"] { color: var(--vc-danger); }
+    .vc-target-list { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; min-height: 58px; margin: 0; padding: 0 2px 0 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; scrollbar-width: thin; scrollbar-color: var(--vc-border-soft) transparent; }
+    .vc-target-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; min-width: 0; padding: 7px 10px; border-radius: 10px; background: var(--vc-control); font-size: 12px; }
+    .vc-target-name { min-width: 0; overflow-wrap: anywhere; }
+    .vc-target-state { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; color: var(--vc-muted); font-weight: 600; }
+    .vc-target-item[data-state="done"] .vc-target-state { color: var(--vc-success); }
+    .vc-target-item[data-state="active"] .vc-target-state { color: var(--vc-accent-ink); }
+    .vc-target-item[data-state="paused"] .vc-target-state { color: var(--vc-warning); }
+    .vc-target-item[data-state="error"] .vc-target-state { color: var(--vc-danger); }
+    .vc-automation-actions { width: 100%; gap: 6px; }
+    .vc-automation-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; width: 100%; min-height: 44px; padding: 6px 8px; border-radius: 12px; background: var(--vc-danger-bg); }
+    .vc-automation-confirm p { flex: 1 1 160px; margin: 0; color: var(--vc-danger); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .vc-confirm-actions { flex: 0 0 auto; margin-left: auto; gap: 6px; }
 
     .vc-preset-pills {
       display: flex;
@@ -1348,7 +1311,7 @@ const videoCollectionLiquidUi = (() => {
     .vc-preset-pill:active:not(:disabled) { transform: scale(.96); }
 
     .vc-preset-pill.active {
-      color: var(--vc-accent);
+      color: var(--vc-accent-ink);
       background: var(--vc-glass-strong);
       border-color: var(--vc-border-soft);
       box-shadow: 0 1px 4px rgb(37 99 235 / 12%);
@@ -1363,8 +1326,13 @@ const videoCollectionLiquidUi = (() => {
       --el-button-hover-text-color: var(--vc-text);
       --el-button-hover-bg-color: var(--vc-control-hover);
       --el-button-hover-border-color: var(--vc-border);
-      min-height: 38px;
+      --el-button-disabled-text-color: var(--vc-muted);
+      --el-button-disabled-bg-color: var(--vc-control);
+      --el-button-disabled-border-color: var(--vc-border-soft);
+      min-height: 36px;
+      padding-inline: 14px;
       border-radius: 999px;
+      font-size: 13px;
       font-weight: 600;
       transition: transform 100ms ease-out, background 160ms ease, opacity 160ms ease;
     }
@@ -1372,18 +1340,36 @@ const videoCollectionLiquidUi = (() => {
     .vc-shell .el-button:not(.is-disabled):active { transform: scale(.97); }
 
     .vc-shell .el-button--primary {
-      --el-button-text-color: #fff;
+      --el-button-text-color: var(--vc-primary-text);
       --el-button-bg-color: var(--vc-accent);
       --el-button-border-color: transparent;
-      --el-button-hover-text-color: #fff;
+      --el-button-hover-text-color: var(--vc-primary-text);
       --el-button-hover-bg-color: var(--vc-accent-strong);
       --el-button-hover-border-color: transparent;
-      background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+      color: var(--vc-primary-text);
+      background: var(--vc-accent);
       box-shadow: 0 4px 12px rgb(37 99 235 / 26%);
     }
 
+    .vc-shell .el-button--primary:hover:not(.is-disabled) { background: var(--vc-accent-strong); }
+    .vc-shell .el-button--danger {
+      --el-button-text-color: var(--vc-primary-text);
+      --el-button-bg-color: var(--vc-danger);
+      --el-button-border-color: transparent;
+      --el-button-hover-text-color: var(--vc-primary-text);
+      --el-button-hover-bg-color: var(--vc-danger);
+      --el-button-hover-border-color: transparent;
+      color: var(--vc-primary-text);
+      background: var(--vc-danger);
+    }
+    .vc-shell .vc-automation-clear.el-button { color: var(--vc-muted); background: transparent; border-color: transparent; box-shadow: none; }
+    .vc-shell .vc-automation-clear.el-button:hover:not(.is-disabled) { color: var(--vc-danger); background: var(--vc-danger-bg); }
+    .vc-shell .vc-theme-toggle.el-button[aria-pressed="true"] { color: var(--vc-accent); }
+
     .vc-shell .el-button--primary.is-disabled,
-    .vc-shell .el-button--primary.is-disabled:hover {
+    .vc-shell .el-button--primary.is-disabled:hover,
+    .vc-shell .el-button--danger.is-disabled,
+    .vc-shell .el-button--danger.is-disabled:hover {
       color: var(--vc-muted);
       background: var(--vc-control);
       border-color: var(--vc-border-soft);
@@ -1426,105 +1412,74 @@ const videoCollectionLiquidUi = (() => {
     .dark .vc-date-input::-webkit-calendar-picker-indicator { filter: invert(1); opacity: .75; }
     .vc-date-sep { color: var(--vc-muted); font-size: 12px; }
 
-    .vc-scope-note {
-      padding: 10px 12px;
-      color: var(--vc-warning);
-      background: var(--vc-warning-bg);
-      border: 1px solid rgb(222 163 53 / 22%);
-      border-radius: 14px;
-      font-size: 12px;
-      line-height: 1.45;
-      overflow-wrap: anywhere;
-    }
+    .vc-shell :is(button, input):focus-visible { outline: 2px solid var(--vc-accent); outline-offset: 2px; }
 
     .vc-state-dot {
+      display: inline-block;
+      flex: 0 0 auto;
       width: 6px;
       height: 6px;
       background: currentColor;
       border-radius: 50%;
     }
 
-    .vc-workbook-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
-    }
+    .vc-source-progress > span { display: inline-flex; align-items: center; gap: 5px; }
+    .vc-workbook-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
     .vc-workbook-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      min-width: 0;
-      padding: 10px 12px;
-      background: var(--vc-control);
-      border: 1px solid var(--vc-border-soft);
-      border-radius: 13px;
-    }
-
-    .vc-workbook-name {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--vc-text);
-    }
-
-    .vc-workbook-badge {
       display: inline-flex;
       align-items: center;
       gap: 5px;
+      min-width: 0;
+      padding: 2px 7px;
+      background: var(--vc-glass-strong);
+      border-radius: 999px;
+      font-size: 11px;
+    }
+
+    .vc-workbook-name {
+      font-weight: 500;
+      color: var(--vc-text);
+    }
+
+    .vc-workbook-state {
       color: var(--vc-muted);
-      font-size: 11.5px;
       font-weight: 600;
-      letter-spacing: .01em;
       white-space: nowrap;
     }
 
-    .vc-workbook-item[data-state="done"] .vc-workbook-badge { color: #059669; }
-    .dark .vc-workbook-item[data-state="done"] .vc-workbook-badge { color: #34d399; }
-    .vc-workbook-item[data-state="active"] .vc-workbook-badge { color: var(--vc-accent); }
+    .vc-workbook-item[data-state="done"] .vc-workbook-state { color: var(--vc-success); }
+    .vc-workbook-item[data-state="active"] .vc-workbook-state { color: var(--vc-accent-ink); }
 
     .vc-filter-list {
       display: flex;
       flex-wrap: wrap;
       gap: 5px;
       justify-content: flex-end;
+      color: var(--vc-muted);
+      font-size: 11.5px;
+      overflow-wrap: anywhere;
     }
 
-    .vc-shell .el-tag {
-      --el-tag-bg-color: var(--vc-control);
-      --el-tag-border-color: var(--vc-border-soft);
-      --el-tag-text-color: var(--vc-muted);
-      border-radius: 999px;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: .01em;
-    }
-
-    /* KPI Metrics */
     .vc-kpi-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-    }
-
-    .vc-kpi-grid.is-quad {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 8px;
     }
 
     .vc-kpi-box {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+      min-width: 0;
       padding: 10px 12px;
       background: var(--vc-control);
-      border: 1px solid var(--vc-border-soft);
-      border-radius: 13px;
-    }
-
-    .vc-kpi-grid.is-quad .vc-kpi-box {
-      padding: 9px 10px;
+      border-radius: 10px;
     }
 
     .vc-kpi-label {
-      margin-bottom: 2px;
       color: var(--vc-muted);
       font-size: 11.5px;
       letter-spacing: .01em;
@@ -1532,18 +1487,14 @@ const videoCollectionLiquidUi = (() => {
 
     .vc-kpi-value {
       color: var(--vc-text);
-      font-size: 21px;
+      font-size: 18px;
       font-weight: 700;
       font-variant-numeric: tabular-nums;
       letter-spacing: -.02em;
       line-height: 1.2;
     }
 
-    .vc-kpi-grid.is-quad .vc-kpi-value {
-      font-size: 17px;
-    }
-
-    .vc-kpi-box.highlight .vc-kpi-value { color: var(--vc-accent); }
+    .vc-kpi-box.highlight .vc-kpi-value { color: var(--vc-accent-ink); }
 
     .vc-kpi-unit {
       margin-left: 2px;
@@ -1562,30 +1513,35 @@ const videoCollectionLiquidUi = (() => {
 
     .vc-progress-fill {
       height: 100%;
-      background: linear-gradient(90deg, #60a5fa, #2563eb);
+      background: var(--vc-accent);
       border-radius: 999px;
       transition: width 250ms ease;
     }
 
-    /* Sticky Action Footer */
     .vc-footer {
       display: flex;
       flex: 0 0 auto;
       align-items: center;
       gap: 8px;
-      padding: 8px 16px 15px;
+      min-height: 76px;
+      padding: 8px 18px 18px;
     }
 
     .vc-footer .el-button {
       flex: 1;
+      min-width: 0;
       margin-left: 0 !important;
+      padding-inline: 10px;
       font-size: 12.5px;
     }
 
     .vc-footer .el-button--primary {
-      flex: 1.25;
+      flex: 1;
       font-size: 13px;
     }
+
+    .vc-automation-footer .el-button { flex: 1 1 auto; min-height: 32px; padding-inline: 11px; font-size: 12px; }
+    .vc-confirm-actions .el-button { flex: 0 0 auto; }
 
     .vc-panel-enter-active,
     .vc-panel-leave-active { transition: opacity 200ms ease, transform 240ms cubic-bezier(.2, .8, .2, 1); }
@@ -1596,58 +1552,34 @@ const videoCollectionLiquidUi = (() => {
     .vc-launcher-enter-from,
     .vc-launcher-leave-to { opacity: 0; transform: translateY(6px) scale(.94); }
 
-    @keyframes vc-pulse {
-      0%, 100% { transform: scale(.9); opacity: .72; }
-      50% { transform: scale(1.08); opacity: 1; }
-    }
-
     @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-      .vc-panel, .vc-shell .vc-launcher.el-button { background: var(--vc-glass-strong); }
+      .vc-panel, .vc-shell .vc-launcher.el-button { background: var(--vc-opaque); }
+      .vc-refraction { display: none; }
     }
 
     @media (max-width: 560px) {
       .vc-launcher, .vc-panel { --vc-floating-gap: 12px; }
-      .vc-panel { width: calc(100vw - 24px); border-radius: 24px; }
-      .vc-panel-body { padding-inline: 13px; }
-      .vc-header { padding-inline: 15px 11px; }
-      .vc-kpi-grid.is-quad { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .vc-shell .el-segmented__item { min-width: 42px; }
+      .vc-panel { width: min(420px, calc(100vw - 24px)); }
+      .vc-panel-body { padding-inline: 12px; }
+      .vc-header { padding-inline: 14px 12px; }
+      .vc-footer { padding-inline: 12px; }
     }
 
     @media (max-width: 380px) {
-      .vc-workbook-grid { grid-template-columns: 1fr; }
+      .vc-banner { padding-inline: 10px; }
+      .vc-card { padding-inline: 10px; }
+      .vc-date-range { gap: 5px; padding-inline: 6px; }
+      .vc-date-input { font-size: 12px; }
+      .vc-preset-pill { padding-inline: 9px; }
+      .vc-kpi-box { padding-inline: 9px; }
+      .vc-tab-stage { height: 280px; }
     }
 
-    @media (max-height: 820px) {
+    @media (max-height: 640px) {
       .vc-header { padding-block: 10px 7px; }
-      .vc-panel-body { gap: 8px; padding-block: 4px 8px; }
-      .vc-shop { padding-block: 2px; }
-      .vc-banner, .vc-card { padding-block: 8px; }
-      .vc-card-head { margin-bottom: 6px; }
-      .vc-automation-status { margin-top: 5px; }
-      .vc-automation-actions { margin-top: 6px; }
-      .vc-automation-actions .el-button { padding-inline: 12px; }
-      .vc-panel .el-button { min-height: 32px; }
-      .vc-date-range { padding-block: 4px; }
-      .vc-workbook-item, .vc-kpi-box { padding-block: 6px; }
-      .vc-progress-track { margin-top: 6px; }
-      .vc-footer { padding-block: 6px 10px; }
-    }
-
-    @media (max-height: 680px) {
       .vc-panel { --vc-floating-gap: 12px; }
-      .vc-panel-body { gap: 6px; }
-    }
-
-    @media (max-height: 680px) and (min-width: 420px) {
-      .vc-kpi-box {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        justify-content: space-between;
-        column-gap: 6px;
-      }
-      .vc-kpi-label { margin-bottom: 0; }
+      .vc-panel-body { gap: 8px; padding-bottom: 8px; }
+      .vc-footer { min-height: 64px; padding-block: 6px 10px; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -1659,278 +1591,184 @@ const videoCollectionLiquidUi = (() => {
       }
     }
 
-    @media (prefers-reduced-transparency: reduce) {
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      .vc-shell { --vc-glass-strong: #fff; --vc-standard: #fff; }
+      .vc-shell.dark { --vc-glass-strong: #263244; --vc-standard: #1f2838; }
       .vc-panel, .vc-shell .vc-launcher.el-button {
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
-        background: var(--vc-glass-strong);
+        background: var(--vc-opaque);
       }
+      .vc-refraction { display: none; }
     }
 
     @media (prefers-contrast: more) {
       .vc-shell {
-        --vc-glass: #f8fafc;
-        --vc-standard: #ffffff;
+        --vc-muted: #334155;
         --vc-border: rgb(15 23 42 / 28%);
         --vc-border-soft: rgb(15 23 42 / 24%);
       }
       .vc-shell.dark {
-        --vc-glass: #0b1120;
-        --vc-standard: #1e293b;
+        --vc-muted: #d1dceb;
         --vc-border: rgb(255 255 255 / 35%);
         --vc-border-soft: rgb(255 255 255 / 28%);
       }
+    }
+
+    @media (forced-colors: active) {
+      .vc-shell, .vc-shell.dark {
+        --vc-text: CanvasText;
+        --vc-muted: CanvasText;
+        --vc-accent: LinkText;
+        --vc-accent-ink: LinkText;
+        --vc-primary-text: ButtonText;
+        --vc-success: CanvasText;
+        --vc-danger: CanvasText;
+        --vc-warning: CanvasText;
+        --vc-border: CanvasText;
+        --vc-border-soft: CanvasText;
+      }
+      .vc-panel, .vc-shell .vc-launcher.el-button { background: Canvas; border: 1px solid CanvasText; box-shadow: none; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+      .vc-refraction { display: none; }
+      .vc-banner, .vc-card, .vc-tabs, .vc-target-item, .vc-workbook-item, .vc-date-range, .vc-automation-confirm { background: Canvas !important; border: 1px solid CanvasText; }
+      .vc-shell .el-button--primary, .vc-shell .el-button--danger { color: ButtonText; background: ButtonFace; box-shadow: none; }
+      .vc-tab[aria-selected="true"], .vc-preset-pill.active { outline: 2px solid Highlight; outline-offset: -3px; }
+      .vc-shell :is(button, input):focus-visible { outline-color: Highlight; }
     }
   `;
 
   const template = `
     <div class="vc-shell" :class="{ dark: theme === 'dark' }" :data-theme="theme" @keydown.esc="handleEscape">
       <transition name="vc-launcher">
-        <el-button
-          v-show="!panelOpen"
-          ref="launcher"
-          class="vc-launcher"
-          :class="{ 'is-dragging': dragKind === 'launcher' }"
-          :style="floatingStyle('launcher')"
-          round
-          :aria-expanded="String(panelOpen)"
-          @pointerdown="startDrag('launcher', $event)"
-          @click="openPanel"
-        >
-          {{ config.launcherLabel }}
-        </el-button>
+        <el-button v-show="!panelOpen" ref="launcher" class="vc-launcher"
+          :class="{ 'is-dragging': dragKind === 'launcher' }" :style="floatingStyle('launcher')"
+          round :aria-expanded="String(panelOpen)" @pointerdown="startDrag('launcher', $event)" @click="openPanel"
+        >{{ config.launcherLabel }}</el-button>
       </transition>
-
       <transition name="vc-panel">
-        <section
-          v-show="panelOpen"
-          ref="panel"
-          class="vc-panel"
-          :class="{ 'is-dragging': dragKind === 'panel' }"
-          :style="floatingStyle('panel')"
-          role="dialog"
-          aria-modal="false"
-          :aria-label="config.title"
-        >
+        <section v-show="panelOpen" ref="panel" class="vc-panel"
+          :class="{ 'is-dragging': dragKind === 'panel' }" :style="floatingStyle('panel')"
+          role="dialog" aria-modal="false" :aria-label="config.title">
           <div class="vc-refraction" aria-hidden="true"></div>
           <header class="vc-header" @pointerdown="startDrag('panel', $event)">
             <div class="vc-title-wrap">
               <span class="vc-title-mark" aria-hidden="true"></span>
-              <h2>{{ config.title }}</h2>
+              <div class="vc-heading-copy">
+                <h2>{{ config.title }}</h2>
+                <p class="vc-shop-name" :title="displayText(view.shopName || '店铺未识别')" aria-live="polite">{{ displayText(view.shopName || '店铺未识别') }}</p>
+              </div>
             </div>
             <div class="vc-header-actions">
-              <el-segmented
-                v-model="theme"
-                :options="themeOptions"
-                size="small"
-                aria-label="主题"
-                @change="saveTheme"
-              ></el-segmented>
-              <el-button
-                ref="closeButton"
-                class="vc-close"
-                circle
-                text
-                aria-label="关闭面板"
-                @click="closePanel"
-              >×</el-button>
+              <el-button class="vc-theme-toggle" circle aria-label="夜间模式" :aria-pressed="theme === 'dark'"
+                :title="theme === 'dark' ? '切换为浅色' : '切换为深色'" @click="toggleTheme">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <template v-if="theme === 'dark'"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"></path></template>
+                  <path v-else d="M20.8 13.2A9 9 0 0 1 10.8 3.1 9 9 0 1 0 20.8 13.2Z"></path>
+                </svg>
+              </el-button>
+              <el-button ref="closeButton" class="vc-close" circle text aria-label="关闭面板" @click="closePanel">×</el-button>
             </div>
           </header>
 
           <div class="vc-panel-body">
-            <dl class="vc-shop" aria-live="polite" aria-atomic="true">
-              <dt>当前店铺</dt>
-              <dd>{{ view.shopName || '未识别' }}</dd>
-            </dl>
             <div class="vc-banner" :class="banner.state" role="status">
-              <span class="vc-banner-dot" aria-hidden="true"></span>
-              <div class="vc-banner-copy">
-                <div v-if="view.progress && view.progress.length > 1" class="vc-banner-pills">
-                  <span
-                    v-for="item in view.progress"
-                    :key="item.key"
-                    class="vc-banner-pill"
-                    :data-state="item.state"
-                  >
-                    <span class="vc-state-dot" aria-hidden="true"></span>
-                    <span>{{ item.text }}</span>
-                  </span>
-                </div>
-                <div v-else class="vc-banner-title">{{ banner.title }}</div>
-                <div v-if="banner.desc" class="vc-banner-desc">{{ banner.desc }}</div>
-                <div v-if="view.scopeNote" class="vc-banner-note">{{ view.scopeNote }}</div>
+              <div class="vc-banner-main"><span class="vc-banner-dot" aria-hidden="true"></span><span class="vc-banner-title">{{ banner.title }}</span></div>
+              <div class="vc-workbook-inline">
+                <span v-for="item in view.workbookItems" :key="item.key" class="vc-workbook-item" :data-state="item.state"
+                  :aria-label="item.label + ' ' + (item.state === 'done' ? '已完成' : item.state === 'active' ? '采集中' : '未采集')">
+                  <span class="vc-workbook-name">{{ displayText(item.label) }}</span>
+                  <span class="vc-workbook-state">{{ item.state === 'done' ? '✓' : item.state === 'active' ? '采集中' : '未采集' }}</span>
+                </span>
               </div>
             </div>
+            <div v-if="banner.desc || view.scopeNote || view.progress?.length > 1 || (view.running && view.progress?.length) || workbookError || syncMessage" class="vc-status-notes">
+              <div v-if="view.progress?.length > 1 || (view.running && view.progress?.length)" class="vc-source-progress">
+                <span v-for="item in view.progress" :key="item.key" :data-state="item.state"><span class="vc-state-dot" aria-hidden="true"></span>{{ displayText(item.text) }}</span>
+              </div>
+              <p v-if="banner.desc" class="vc-banner-desc">{{ displayText(banner.desc) }}</p>
+              <p v-if="view.scopeNote" class="vc-banner-note">{{ displayText(view.scopeNote) }}</p>
+              <p v-if="workbookError" class="vc-feedback-error" role="alert">{{ displayText(workbookError) }}</p>
+              <p v-if="syncMessage" class="vc-feedback-message" role="status">{{ displayText(syncMessage) }}</p>
+            </div>
 
-            <section class="vc-card">
-              <div class="vc-card-head vc-date-card-head">
-                <span class="vc-card-title">{{ view.periodLabel }}范围</span>
-                <div class="vc-preset-pills">
-                  <button
-                    type="button"
-                    class="vc-preset-pill"
-                    :class="{ active: activePreset === '7d' }"
-                    :aria-pressed="activePreset === '7d'"
-                    :disabled="datesLocked"
-                    @click="useRecentDays(7)"
-                  >近7天</button>
-                  <button
-                    type="button"
-                    class="vc-preset-pill"
-                    :class="{ active: activePreset === 'month' }"
-                    :aria-pressed="activePreset === 'month'"
-                    :disabled="datesLocked"
-                    @click="useMonth"
-                  >本月</button>
-                  <button
-                    type="button"
-                    class="vc-preset-pill"
-                    :class="{ active: activePreset === 'previousMonth' }"
-                    :aria-pressed="activePreset === 'previousMonth'"
-                    :disabled="datesLocked"
-                    @click="usePreviousMonth"
-                  >上月</button>
-                </div>
-              </div>
-              <div class="vc-date-range">
-                <input
-                  v-model="dateStart"
-                  class="vc-date-input"
-                  type="date"
-                  aria-label="开始日期"
-                  required
-                  :disabled="datesLocked"
-                  @change="applyDates"
-                >
-                <span class="vc-date-sep">至</span>
-                <input
-                  v-model="dateEnd"
-                  class="vc-date-input"
-                  type="date"
-                  aria-label="结束日期"
-                  required
-                  :disabled="datesLocked"
-                  @change="applyDates"
-                >
-              </div>
-            </section>
-
-            <section v-if="view.automation" class="vc-card" aria-label="自动采集">
-              <div class="vc-automation-head">
-                <span class="vc-card-title">自动采集 <span class="vc-automation-count">{{ view.automation.completed }} / {{ view.automation.total }}</span></span>
-                <el-button
-                  v-if="!view.automation.active"
-                  ref="automaticStartButton"
-                  :disabled="automaticBusy || automaticClearConfirm"
-                  :aria-busy="automaticStarting"
-                  @click="startAutomatic"
-                >{{ automaticStarting ? '正在启动…' : view.automation.phase === 'paused' ? '继续自动采集' : '自动采集' }}</el-button>
-                <el-button v-else @click="stopAutomatic">停止自动采集</el-button>
-              </div>
-              <p v-if="view.automation.status" class="vc-automation-status" role="status" aria-atomic="true">
-                {{ view.automation.status }}
-              </p>
-              <p v-if="automaticError || view.automation.error" class="vc-automation-status" role="alert">{{ automaticError || view.automation.error }}</p>
-              <p v-if="automaticMessage" class="vc-automation-status" role="status">{{ automaticMessage }}</p>
-              <div class="vc-automation-actions">
-                <el-button
-                  v-if="view.automation.hasResults"
-                  :disabled="automaticBusy || automaticClearConfirm"
-                  :aria-busy="automaticDownloading"
-                  @click="downloadAutomatic"
-                >{{ automaticDownloading ? '导出中…' : '导出已采集' }}</el-button>
-                <el-button
-                  v-if="view.automation.hasResults"
-                  :disabled="automaticBusy || automaticClearConfirm"
-                  :aria-busy="automaticSyncing"
-                  @click="syncAutomatic"
-                >{{ automaticSyncing ? '同步中…' : '同步已采集' }}</el-button>
-                <el-button
-                  v-if="!automaticClearConfirm"
-                  ref="automaticClearButton"
-                  class="vc-automation-clear"
-                  :disabled="automaticBusy || !view.automation.hasCache"
-                  @click="requestAutomaticClear"
-                >清空自动化缓存</el-button>
-              </div>
-              <div v-if="automaticClearConfirm" class="vc-automation-confirm" role="group" aria-label="清空自动化缓存确认">
-                <p>仅清空当前平台的自动采集进度和已归档结果。</p>
-                <div class="vc-automation-actions">
-                  <el-button ref="automaticClearCancel" :disabled="automaticClearing" @click="cancelAutomaticClear">取消</el-button>
-                  <el-button
-                    :disabled="automaticBusy || !view.automation.hasCache"
-                    :aria-busy="automaticClearing"
-                    @click="clearAutomatic"
-                  >{{ automaticClearing ? '正在清空…' : '确认清空' }}</el-button>
-                </div>
-              </div>
-            </section>
-
-            <section class="vc-card" aria-label="采集状态">
-              <div class="vc-card-head">
-                <span class="vc-card-title">采集状态</span>
-                <span class="vc-card-hint" role="status">{{ workbookError || syncMessage || view.workbookStatus }}</span>
-              </div>
-              <div class="vc-workbook-grid">
-                <div
-                  v-for="item in view.workbookItems"
-                  :key="item.key"
-                  class="vc-workbook-item"
-                  :data-state="item.state"
-                >
-                  <span class="vc-workbook-name">{{ item.label }}</span>
-                  <span class="vc-workbook-badge">
-                    <span class="vc-state-dot" aria-hidden="true"></span>
-                    <span>{{ item.state === 'done' ? '已完成' : item.state === 'active' ? '采集中' : '未采集' }}</span>
-                  </span>
-                </div>
-              </div>
-            </section>
-
-            <section class="vc-card">
-              <div class="vc-card-head">
-                <span class="vc-card-title">当前页面统计</span>
-                <div class="vc-filter-list">
-                  <el-tag v-for="filter in view.filters" :key="filter" effect="plain" round>{{ filter }}</el-tag>
-                </div>
-              </div>
-              <div class="vc-kpi-grid">
-                <div
-                  v-for="kpi in view.kpis"
-                  :key="kpi.label"
-                  class="vc-kpi-box"
-                  :class="{ highlight: kpi.highlight }"
-                >
-                  <div class="vc-kpi-label">{{ kpi.label }}</div>
-                  <div class="vc-kpi-value">{{ kpi.value }}<span class="vc-kpi-unit">{{ kpi.unit }}</span></div>
-                </div>
-              </div>
-              <div v-if="view.progressPercent > 0" class="vc-progress-track">
-                <div class="vc-progress-fill" :style="{ width: view.progressPercent + '%' }"></div>
-              </div>
-            </section>
+            <div v-if="view.automation" class="vc-tabs" role="tablist" aria-label="采集方式" @keydown="handleTabKeydown">
+              <button ref="pageTab" type="button" class="vc-tab" role="tab" id="vc-page-tab" aria-controls="vc-page-panel"
+                :aria-selected="activeTab === 'page'" :tabindex="activeTab === 'page' ? 0 : -1"
+                :disabled="automaticClearConfirm || automaticClearing" @click="selectTab('page')">本页采集</button>
+              <button ref="automaticTab" type="button" class="vc-tab" role="tab" id="vc-automatic-tab" aria-controls="vc-automatic-panel"
+                :aria-selected="activeTab === 'automatic'" :tabindex="activeTab === 'automatic' ? 0 : -1"
+                :disabled="automaticClearConfirm || automaticClearing" @click="selectTab('automatic')">自动采集 <span class="vc-tab-count">{{ view.automation.completed }}/{{ view.automation.total }}</span></button>
+            </div>
+            <div class="vc-tab-stage">
+              <section v-show="activeTab === 'page'" id="vc-page-panel" class="vc-tab-panel" role="tabpanel" aria-labelledby="vc-page-tab">
+                <section class="vc-card">
+                  <div class="vc-card-head vc-date-card-head">
+                    <span class="vc-card-title">{{ view.periodLabel }}范围</span>
+                    <div class="vc-preset-pills">
+                      <button type="button" class="vc-preset-pill" :class="{ active: activePreset === '7d' }" :aria-pressed="activePreset === '7d'" :disabled="datesLocked" @click="useRecentDays(7)">近7天</button>
+                      <button type="button" class="vc-preset-pill" :class="{ active: activePreset === 'month' }" :aria-pressed="activePreset === 'month'" :disabled="datesLocked" @click="useMonth">本月</button>
+                      <button type="button" class="vc-preset-pill" :class="{ active: activePreset === 'previousMonth' }" :aria-pressed="activePreset === 'previousMonth'" :disabled="datesLocked" @click="usePreviousMonth">上月</button>
+                    </div>
+                  </div>
+                  <div class="vc-date-range">
+                    <input v-model="dateStart" class="vc-date-input" type="date" aria-label="开始日期" required :disabled="datesLocked" @change="applyDates">
+                    <span class="vc-date-sep">至</span>
+                    <input v-model="dateEnd" class="vc-date-input" type="date" aria-label="结束日期" required :disabled="datesLocked" @change="applyDates">
+                  </div>
+                </section>
+                <section class="vc-card">
+                  <div class="vc-card-head">
+                    <span class="vc-card-title">当前页面统计</span>
+                    <div class="vc-filter-list"><span v-for="filter in view.filters" :key="filter">{{ displayText(filter) }}</span></div>
+                  </div>
+                  <div class="vc-kpi-grid">
+                    <div v-for="kpi in view.kpis" :key="kpi.label" class="vc-kpi-box" :class="{ highlight: kpi.highlight }">
+                      <div class="vc-kpi-label">{{ kpi.label }}</div><div class="vc-kpi-value">{{ kpi.value }}<span class="vc-kpi-unit">{{ kpi.unit }}</span></div>
+                    </div>
+                  </div>
+                  <div v-if="view.progressPercent > 0" class="vc-progress-track" role="progressbar" aria-label="本页采集进度" :aria-valuenow="view.progressPercent" aria-valuemin="0" aria-valuemax="100"><div class="vc-progress-fill" :style="{ width: view.progressPercent + '%' }"></div></div>
+                </section>
+              </section>
+              <section v-if="view.automation" v-show="activeTab === 'automatic'" id="vc-automatic-panel" class="vc-tab-panel" role="tabpanel" aria-labelledby="vc-automatic-tab">
+                <section class="vc-card vc-automation-card" aria-label="自动采集">
+                  <div class="vc-automation-head">
+                    <div><span class="vc-card-title">自动采集进度</span><p class="vc-automation-count">已完成 {{ view.automation.completed }} / {{ view.automation.total }}</p></div>
+                    <el-button v-if="!view.automation.active" ref="automaticStartButton" type="primary" :disabled="automaticBusy || automaticClearConfirm" :aria-busy="automaticStarting" @click="startAutomatic">{{ automaticStarting ? '正在启动…' : view.automation.phase === 'paused' ? '继续自动采集' : '自动采集' }}</el-button>
+                    <el-button v-else ref="automaticStopButton" type="primary" @click="stopAutomatic">停止自动采集</el-button>
+                  </div>
+                  <p class="vc-automation-period"><span>{{ automaticPeriod }}</span><button type="button" class="vc-edit-period" :disabled="datesLocked" @click="selectTab('page')">修改日期</button></p>
+                  <p v-if="view.automation.status" class="vc-automation-status" role="status" aria-atomic="true">{{ displayText(view.automation.status) }}</p>
+                  <p v-if="automaticError || view.automation.error" class="vc-automation-status vc-feedback-error" role="alert">{{ displayText(automaticError || view.automation.error) }}</p>
+                  <p v-if="automaticMessage" class="vc-automation-status" role="status">{{ displayText(automaticMessage) }}</p>
+                  <ul class="vc-target-list" aria-label="自动采集目标">
+                    <li v-for="item in view.automation.items" :key="item.name" class="vc-target-item" :data-state="item.state">
+                      <span class="vc-target-name" :title="displayText(item.name)">{{ displayText(item.name) }}</span><span class="vc-target-state"><span class="vc-state-dot" aria-hidden="true"></span>{{ item.label }}</span>
+                    </li>
+                  </ul>
+                </section>
+              </section>
+            </div>
           </div>
 
-          <footer class="vc-footer">
-            <el-button
-              v-if="!view.running"
-              ref="startButton"
-              type="primary"
-              :disabled="view.startDisabled || view.automation?.active || automaticStarting || automaticClearConfirm || automaticClearing"
-              @click="startRun"
-            >{{ view.startLabel }}</el-button>
-            <el-button
-              v-else
-              type="primary"
-              :disabled="view.pauseDisabled || view.automation?.active"
-              @click="pauseRun"
-            >{{ view.pauseDisabled ? '正在暂停' : '暂停采集' }}</el-button>
+          <footer v-show="activeTab === 'page'" class="vc-footer">
+            <el-button v-if="!view.running" ref="startButton" :disabled="view.startDisabled || view.automation?.active || automaticStarting || automaticClearConfirm || automaticClearing" @click="startRun">{{ view.startLabel }}</el-button>
+            <el-button v-else ref="pauseButton" :disabled="view.pauseDisabled || view.automation?.active" @click="pauseRun">{{ view.pauseDisabled ? '正在暂停' : '暂停采集' }}</el-button>
             <el-button :disabled="view.downloadDisabled || view.automation?.active || automaticClearConfirm || automaticClearing" @click="download">{{ config.downloadLabel }}</el-button>
-            <el-button
-              :disabled="view.syncDisabled || syncing || view.automation?.active || automaticClearConfirm || automaticClearing"
-              :aria-busy="syncing"
-              @click="syncFiles"
-            >{{ syncing ? '同步中…' : '同步' }}</el-button>
+            <el-button type="primary" :disabled="view.syncDisabled || syncing || view.automation?.active || automaticClearConfirm || automaticClearing" :aria-busy="syncing" @click="syncFiles">{{ syncing ? '同步中…' : '同步' }}</el-button>
+          </footer>
+          <footer v-if="view.automation" v-show="activeTab === 'automatic'" class="vc-footer vc-automation-footer">
+            <div v-if="!automaticClearConfirm" class="vc-automation-actions">
+              <el-button :disabled="!view.automation.hasResults || automaticBusy" :aria-busy="automaticDownloading" @click="downloadAutomatic">{{ automaticDownloading ? '导出中…' : '导出已采集' }}</el-button>
+              <el-button type="primary" :disabled="!view.automation.hasResults || automaticBusy" :aria-busy="automaticSyncing" @click="syncAutomatic">{{ automaticSyncing ? '同步中…' : '同步已采集' }}</el-button>
+              <el-button ref="automaticClearButton" class="vc-automation-clear" :disabled="automaticBusy || !view.automation.hasCache" @click="requestAutomaticClear">清空缓存</el-button>
+            </div>
+            <div v-else class="vc-automation-confirm" role="group" aria-label="清空自动化缓存确认">
+              <p>清空本平台进度及归档结果？</p>
+              <div class="vc-confirm-actions">
+                <el-button ref="automaticClearCancel" :disabled="automaticClearing" @click="cancelAutomaticClear">取消</el-button>
+                <el-button type="danger" :disabled="automaticBusy || !view.automation.hasCache" :aria-busy="automaticClearing" @click="clearAutomatic">{{ automaticClearing ? '正在清空…' : '确认清空' }}</el-button>
+              </div>
+            </div>
           </footer>
         </section>
       </transition>
@@ -2092,6 +1930,7 @@ const videoCollectionLiquidUi = (() => {
           config: options.config,
           revision: 0,
           panelOpen: false,
+          activeTab: options.getView().automation?.active ? 'automatic' : 'page',
           dragKind: '',
           dragState: null,
           ignoreLauncherClick: false,
@@ -2112,16 +1951,20 @@ const videoCollectionLiquidUi = (() => {
             panel: loadFloatingPosition(positionKeys.panel),
           },
           theme: loadTheme(),
-          themeOptions: [
-            { label: '☀️ 浅色', value: 'sun' },
-            { label: '🌙 深色', value: 'dark' },
-          ],
           activePreset: '',
           dateStart: initial.startDate,
           dateEnd: initial.endDate,
         };
       },
       computed: {
+        automaticPeriod() {
+          const period = this.view.automation?.period;
+          const selected = `${this.dateStart} 至 ${this.dateEnd}`;
+          if (period && (period.startDate !== this.dateStart || period.endDate !== this.dateEnd)) {
+            return `已存进度 ${period.startDate} 至 ${period.endDate}；下次采集 ${selected}`;
+          }
+          return `采集日期 ${selected}`;
+        },
         datesLocked() {
           return this.view.running || this.view.automation?.active || this.automaticStarting || this.automaticClearConfirm || this.automaticClearing;
         },
@@ -2135,23 +1978,45 @@ const videoCollectionLiquidUi = (() => {
         },
         banner() {
           const v = this.view;
-          const progressText = (v.progress || []).map((p) => p.text).join(' ');
           if (v.running) {
-            return { state: 'collecting', title: progressText || '正在采集中...', desc: v.status };
+            return { state: 'collecting', title: '正在采集', desc: v.status };
           }
           if (!v.syncDisabled) {
-            return { state: 'done', title: '本页采集完成', desc: v.workbookStatus || v.status };
+            return { state: 'done', title: '本页采集完成', desc: v.status || v.workbookStatus };
           }
           if (!v.downloadDisabled) {
-            return { state: 'done', title: progressText || '当前页面采集完成', desc: v.status };
+            return { state: 'done', title: '本页采集完成', desc: v.status };
           }
           if (!v.startDisabled) {
-            return { state: 'ready', title: progressText || '接口已捕获 随时可以采集', desc: v.status || '点击下方「开始采集」自动拉取当前日期范围数据' };
+            return { state: 'ready', title: '可开始采集', desc: v.status };
           }
-          return { state: 'waiting', title: progressText || '等待捕获列表请求', desc: v.status };
+          return { state: 'waiting', title: '等待捕获请求', desc: v.status };
         },
       },
       methods: {
+        displayText(value) {
+          return String(value ?? '').replaceAll('\u00b7', ' ');
+        },
+        selectTab(tab) {
+          if (this.automaticClearConfirm || this.automaticClearing) return;
+          if (!['page', 'automatic'].includes(tab) || (tab === 'automatic' && !this.view.automation)) return;
+          this.activeTab = tab;
+          Vue.nextTick(() => {
+            this.normalizePosition('panel');
+            this.$refs[tab === 'page' ? 'pageTab' : 'automaticTab']?.focus({ preventScroll: true });
+          });
+        },
+        handleTabKeydown(event) {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const tab = event.key === 'Home' ? 'page' : event.key === 'End' ? 'automatic'
+            : this.activeTab === 'page' ? 'automatic' : 'page';
+          this.selectTab(tab);
+        },
+        toggleTheme() {
+          this.theme = this.theme === 'dark' ? 'sun' : 'dark';
+          this.saveTheme(this.theme);
+        },
         floatingElement(kind) {
           const reference = this.$refs[kind];
           return reference?.$el ?? reference ?? null;
@@ -2283,10 +2148,10 @@ const videoCollectionLiquidUi = (() => {
           this.sync();
           Vue.nextTick(() => {
             this.normalizePosition('panel');
-            const startButton = this.$refs.startButton?.$el;
-            const target = startButton && !startButton.disabled
-              ? startButton
-              : this.$refs.closeButton?.$el;
+            const actions = this.activeTab === 'automatic'
+              ? ['automaticStopButton', 'automaticStartButton', 'closeButton']
+              : ['pauseButton', 'startButton', 'closeButton'];
+            const target = actions.map((name) => this.$refs[name]?.$el).find((element) => element && !element.disabled);
             target?.focus({ preventScroll: true });
           });
         },
