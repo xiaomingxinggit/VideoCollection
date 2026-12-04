@@ -32,7 +32,7 @@ npm run server
 npm run package:win
 ```
 
-生成 `web/release/VideoCollection-0.1.6-win-x64.exe`。这是 Windows x64 免安装版本，双击即可打开，无需在使用电脑上另装 Node.js 或启动终端服务。
+生成 `web/release/VideoCollection-0.1.7-win-x64.exe`。这是 Windows x64 免安装版本，双击即可打开，无需在使用电脑上另装 Node.js 或启动终端服务。
 
 右上角“夜间模式”可切换深浅外观，页面、表格和弹层同步切换。首次使用跟随系统外观；手动选择后保存在本机，重启仍会保留。主题设置独立于同步文件缓存。
 
