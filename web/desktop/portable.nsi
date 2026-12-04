@@ -1,16 +1,45 @@
 !include "common.nsh"
-!include "extractAppPackage.nsh"
 
 WindowIcon Off
 AutoCloseWindow True
 RequestExecutionLevel user
 SilentInstall silent
 
+Var runtimeRoot
+Var runtimeCache
+Var temporaryApp
+
 Function .onInit
+  SetShellVarContext current
   !insertmacro check64BitAndSetRegView
 FunctionEnd
 
+Function checkRuntime
+  ClearErrors
+  IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 incomplete
+  IfFileExists "$INSTDIR\resources\app.asar" 0 incomplete
+  IfFileExists "$INSTDIR\resources.pak" 0 incomplete
+  IfFileExists "$INSTDIR\icudtl.dat" 0 incomplete
+  IfFileExists "$INSTDIR\locales\en-US.pak" 0 incomplete
+  Return
+  incomplete:
+    SetErrors
+FunctionEnd
+
 Section
+  ; An elevated launch must not execute files written by a non-elevated launch.
+  System::Call 'shell32::IsUserAnAdmin() i .r0'
+  StrCmp $0 "0" 0 extract
+  StrCmp $LOCALAPPDATA "" extract
+  ; Each embedded payload gets its own directory, including rebuilds of a version.
+  StrCpy $runtimeRoot "$LOCALAPPDATA\VideoCollection\runtime"
+  StrCpy $0 "${APP_64_HASH}" 32
+  StrCpy $runtimeCache "$runtimeRoot\${VERSION}-$0"
+  StrCpy $INSTDIR "$runtimeCache"
+  Call checkRuntime
+  IfErrors 0 launch
+
+  extract:
   ClearErrors
   InitPluginsDir
   IfErrors temporary_directory_failed
@@ -22,14 +51,23 @@ Section
     Quit
 
   temporary_directory_ready:
-  StrCpy $INSTDIR "$PLUGINSDIR\app"
+  StrCpy $temporaryApp "$PLUGINSDIR\app"
+  StrCpy $INSTDIR "$temporaryApp"
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors extraction_failed
-  SetErrorLevel 1
-  !insertmacro extractEmbeddedAppPackage
-  IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 extraction_failed
-  IfFileExists "$INSTDIR\resources\app.asar" extraction_complete extraction_failed
+  !ifdef COMPRESS
+    SetCompress off
+  !endif
+  File /oname=$PLUGINSDIR\app.7z "${APP_64}"
+  !ifdef COMPRESS
+    SetCompress "${COMPRESS}"
+  !endif
+  IfErrors extraction_failed
+  Nsis7z::Extract "$PLUGINSDIR\app.7z"
+  IfErrors extraction_failed
+  Call checkRuntime
+  IfErrors extraction_failed extraction_complete
 
   extraction_failed:
     MessageBox MB_OK|MB_ICONSTOP "程序解包不完整。请检查临时目录的可用空间后重试。"
@@ -38,7 +76,7 @@ Section
 
   extraction_complete:
 
-  ; Preserve inherited permissions and grant the sandbox read access only to this launch's files.
+  ; Preserve inherited permissions and grant the sandbox read access only to the runtime files.
   nsExec::ExecToStack '"$SYSDIR\icacls.exe" "$INSTDIR" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /T /Q'
   Pop $0
   Pop $1
@@ -48,6 +86,21 @@ Section
     Goto cleanup
   ${EndIf}
 
+  ; A rename publishes the complete runtime at once. If a concurrent launch
+  ; published it first, use that copy. If caching fails, run from the temp copy.
+  StrCmp $runtimeRoot "" launch
+  SetOutPath "$EXEDIR"
+  ClearErrors
+  CreateDirectory "$runtimeRoot"
+  IfErrors launch
+  Rename "$temporaryApp" "$runtimeCache"
+  StrCpy $INSTDIR "$runtimeCache"
+  Call checkRuntime
+  IfErrors 0 launch
+  StrCpy $INSTDIR "$temporaryApp"
+
+  launch:
+  SetOutPath "$INSTDIR"
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("PORTABLE_EXECUTABLE_DIR", "$EXEDIR").r0'
   System::Call 'Kernel32::SetEnvironmentVariable(t, t)i ("PORTABLE_EXECUTABLE_FILE", "$EXEPATH").r0'
   ${StdUtils.GetAllParameters} $R0 0
@@ -62,5 +115,6 @@ Section
 
   cleanup:
     SetOutPath "$EXEDIR"
-    RMDir /r "$INSTDIR"
+    StrCmp $temporaryApp "" +2
+    RMDir /r "$temporaryApp"
 SectionEnd

@@ -3,41 +3,55 @@ import * as XLSX from 'xlsx';
 export type Platform = 'qianchuan' | 'douyin';
 export type DuplicateMode = 'max' | 'sum';
 
-interface EditorMapping {
+export interface EditorMapping {
+  id: string;
   name: string;
-  marker: string;
-  markerLabel?: string;
-  pattern: RegExp;
-  titleNames?: string[];
+  markers: readonly string[];
+  titleNames: readonly string[];
 }
 
-const editorMappings: EditorMapping[] = [
-  { name: '彦如', marker: 'ww', pattern: /ww/, titleNames: ['龚彦如', '龚彦茹'] },
-  { name: '佳佳', marker: '++ / ＋＋', pattern: /\+\+|＋＋/, titleNames: ['胡佳'] },
-  { name: '宛亭', marker: '^w^', pattern: /\^w\^/, titleNames: ['吴宛亭'] },
-  { name: '思旋', marker: '⸝⸝\'ᜊ\'⸝⸝', pattern: /⸝⸝'ᜊ'⸝⸝/, titleNames: ['曹思旋'] },
-  { name: '小妤', marker: '<3 / < 3', markerLabel: '<3 / < 3 / ＜3', pattern: /[<＜]\s*3/ },
-  { name: '欣宇', marker: '^^', pattern: /\^\^/, titleNames: ['黄欣宇'] },
-  { name: '小孔', marker: '0v0', markerLabel: '0v0 / kk', pattern: /0v0|kk/, titleNames: ['孔燕娟'] },
-  { name: '甜甜', marker: ':)', pattern: /:\)/ },
+export const DEFAULT_EDITOR_MAPPINGS: readonly EditorMapping[] = [
+  { id: 'ww', name: '彦如', markers: ['ww'], titleNames: ['龚彦如', '龚彦茹'] },
+  { id: '++ / ＋＋', name: '佳佳', markers: ['++', '＋＋'], titleNames: ['胡佳'] },
+  { id: '^w^', name: '宛亭', markers: ['^w^'], titleNames: ['吴宛亭'] },
+  { id: '⸝⸝\'ᜊ\'⸝⸝', name: '思旋', markers: ['⸝⸝\'ᜊ\'⸝⸝'], titleNames: ['曹思旋'] },
+  { id: '<3 / < 3', name: '小妤', markers: ['<3', '< 3', '＜3'], titleNames: [] },
+  { id: '^^', name: '欣宇', markers: ['^^'], titleNames: ['黄欣宇'] },
+  { id: '0v0', name: '小孔', markers: ['0v0', 'kk'], titleNames: ['孔燕娟'] },
+  { id: ':)', name: '甜甜', markers: [':)'], titleNames: [] },
 ];
 const excludedMarkers = [
   { marker: '⁃ ⩊ ⁃', pattern: /⁃\s*⩊\s*⁃/ },
   { marker: '๑>ᴗO๑', pattern: /๑>ᴗO๑/ },
 ];
-const markerRules = [...editorMappings, ...excludedMarkers];
-export const MARKERS = [...markerRules.map(({ marker }) => marker), '未分类'];
+const fixedMarkers = [...excludedMarkers.map(({ marker }) => marker), '未分类'];
+export const MARKERS = [...DEFAULT_EDITOR_MAPPINGS.map(({ id }) => id), ...fixedMarkers];
 
-export function getEditorMapping(marker: string) {
-  return editorMappings.find(mapping => mapping.marker === marker);
+export function normalizeEditorMarker(value: string): string {
+  const marker = value.trim();
+  return /^[<＜]\s*3$/.test(marker) ? `${marker[0]}3` : marker;
 }
 
-export function detectMarker(title: string): string {
-  const markerMatches = markerRules.filter(({ pattern }) => pattern.test(title));
-  if (markerMatches.length) return markerMatches.length === 1 ? markerMatches[0].marker : '未分类';
+function titleHasMarker(title: string, value: string): boolean {
+  const marker = normalizeEditorMarker(value);
+  if (marker === '<3') return /<\s*3/.test(title);
+  if (marker === '＜3') return /＜\s*3/.test(title);
+  return Boolean(marker) && title.includes(marker);
+}
 
-  const nameMatches = editorMappings.filter(({ titleNames }) => titleNames?.some(name => title.includes(name)));
-  return nameMatches.length === 1 ? nameMatches[0].marker : '未分类';
+export function getEditorMapping(marker: string, mappings = DEFAULT_EDITOR_MAPPINGS): EditorMapping | undefined {
+  return mappings.find(mapping => mapping.id === marker);
+}
+
+export function detectMarker(title: string, mappings = DEFAULT_EDITOR_MAPPINGS): string {
+  const markerMatches = [
+    ...mappings.flatMap(({ id, markers }) => markers.some(marker => titleHasMarker(title, marker)) ? [id] : []),
+    ...excludedMarkers.flatMap(({ marker, pattern }) => pattern.test(title) ? [marker] : []),
+  ];
+  if (markerMatches.length) return markerMatches.length === 1 ? markerMatches[0] : '未分类';
+
+  const nameMatches = mappings.filter(({ titleNames }) => titleNames.some(name => name && title.includes(name)));
+  return nameMatches.length === 1 ? nameMatches[0].id : '未分类';
 }
 
 export interface Band {
@@ -47,14 +61,30 @@ export interface Band {
   target: number;
 }
 
-export const SPEND_BANDS: Band[] = [
-  { label: '1,000–2,000', min: 1000, max: 2000, target: 7 },
-  { label: '2,000–5,000', min: 2000, max: 5000, target: 5 },
-  { label: '5,000–1万', min: 5000, max: 10000, target: 3 },
-  { label: '1万–2万', min: 10000, max: 20000, target: 2 },
-  { label: '2万–5万', min: 20000, max: 50000, target: 2 },
-  { label: '5万及以上', min: 50000, max: Infinity, target: 1 },
-];
+export const DEFAULT_SPEND_THRESHOLDS: readonly number[] = [1000, 2000, 5000, 10000, 20000, 50000];
+
+export function formatSpendThreshold(value: number): string {
+  if (value >= 10000) {
+    const wan = Number((value / 10000).toFixed(2));
+    return `${wan}万`;
+  }
+  return value.toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+}
+
+export function buildSpendBands(
+  thresholds: readonly number[] = DEFAULT_SPEND_THRESHOLDS,
+  targets: readonly number[] = [7, 5, 3, 2, 2, 1],
+): Band[] {
+  return thresholds.map((min, index) => {
+    const max = index < thresholds.length - 1 ? thresholds[index + 1] : Infinity;
+    const label = index < thresholds.length - 1
+      ? `${formatSpendThreshold(min)}–${formatSpendThreshold(max)}`
+      : `${formatSpendThreshold(min)}及以上`;
+    return { label, min, max, target: targets[index] ?? 0 };
+  });
+}
+
+export const SPEND_BANDS: Band[] = buildSpendBands();
 
 export const IMPRESSION_BANDS: Band[] = [
   { label: '2万–3.5万', min: 20000, max: 35000, target: 7 },
@@ -291,7 +321,15 @@ function addVideo(summary: GroupSummary, video: MergedVideo): void {
   if (video.qianchuanRows && video.douyinImpressions > video.qianchuanImpressions) summary.upgradedCount += 1;
 }
 
-export function compute(files: SourceFile[], options: { douyinDuplicate: DuplicateMode } = { douyinDuplicate: 'max' }): ComputationResult {
+export function compute(
+  files: SourceFile[],
+  {
+    douyinDuplicate = 'max',
+    editorMappings = DEFAULT_EDITOR_MAPPINGS,
+    spendThresholds,
+  }: { douyinDuplicate?: DuplicateMode; editorMappings?: readonly EditorMapping[]; spendThresholds?: readonly number[] } = {},
+): ComputationResult {
+  const spendBands = spendThresholds ? buildSpendBands(spendThresholds) : SPEND_BANDS;
   const byTitle = new Map<string, MergedVideo>();
   let excludedRowCount = 0;
   for (const file of files) {
@@ -304,7 +342,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
       let video = byTitle.get(title);
       if (!video) {
         video = {
-          title, marker: detectMarker(title), spend: 0, qianchuanImpressions: 0, douyinImpressions: 0,
+          title, marker: detectMarker(title, editorMappings), spend: 0, qianchuanImpressions: 0, douyinImpressions: 0,
           impressions: 0, sourceIds: [], qianchuanRows: 0, douyinRows: 0, exposureSource: 'equal', spendBand: -1, impressionBand: -1,
         };
         byTitle.set(title, video);
@@ -315,7 +353,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
         video.qianchuanImpressions += row.impressions;
         video.qianchuanRows += 1;
       } else {
-        video.douyinImpressions = options.douyinDuplicate === 'sum'
+        video.douyinImpressions = douyinDuplicate === 'sum'
           ? video.douyinImpressions + row.impressions
           : Math.max(video.douyinImpressions, row.impressions);
         video.douyinRows += 1;
@@ -329,7 +367,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
     video.impressions = Math.max(video.qianchuanImpressions, video.douyinImpressions);
     video.exposureSource = video.qianchuanImpressions === video.douyinImpressions ? 'equal'
       : video.qianchuanImpressions > video.douyinImpressions ? 'qianchuan' : 'douyin';
-    video.spendBand = SPEND_BANDS.findIndex((band) => video.spend >= band.min && video.spend < band.max);
+    video.spendBand = spendBands.findIndex((band) => video.spend >= band.min && video.spend < band.max);
     video.impressionBand = IMPRESSION_BANDS.findIndex((band) => video.impressions >= band.min && video.impressions < band.max);
     if (!groups.has(video.marker)) groups.set(video.marker, emptySummary(video.marker));
     addVideo(groups.get(video.marker)!, video);
@@ -337,7 +375,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
   }
   return {
     videos,
-    groups: MARKERS.flatMap((marker) => groups.has(marker) ? [groups.get(marker)!] : []),
+    groups: [...editorMappings.map(({ id }) => id), ...fixedMarkers].flatMap((marker) => groups.has(marker) ? [groups.get(marker)!] : []),
     totals,
     rawRowCount: files.reduce((sum, file) => sum + file.rows.length, 0),
     excludedRowCount,

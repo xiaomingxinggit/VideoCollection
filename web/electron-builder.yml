@@ -8,10 +8,15 @@ files:
   - desktop/main.mjs
   - desktop/preload.cjs
   - package.json
+  # React is already bundled in dist; the server only uses the XLSX ESM entry.
+  - '!node_modules/{react,react-dom,scheduler}/**/*'
+  - '!node_modules/xlsx/{dist,types,bin}/**/*'
+  - '!node_modules/xlsx/xlsx.js'
 asar: true
 npmRebuild: false
 win:
   executableName: VideoCollection
+  electronLanguages: [en, zh]
   target:
     - target: nsis
       arch:

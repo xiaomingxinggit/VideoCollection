@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
-import { compute, detectMarker, IMPRESSION_BANDS, parseUpload, parseWorkbook, SPEND_BANDS } from '../src/domain.ts';
+import { compute, DEFAULT_EDITOR_MAPPINGS, detectMarker, getEditorMapping, IMPRESSION_BANDS, parseUpload, parseWorkbook, SPEND_BANDS } from '../src/domain.ts';
 
 function workbook(sheets) {
   const book = XLSX.utils.book_new();
@@ -38,6 +38,49 @@ test('uses confirmed full names only as a fallback for titles without recognized
   for (const [title, marker] of cases) {
     assert.equal(detectMarker(`示例 ${title}.mp4`), marker, title);
   }
+});
+
+test('uses configured aliases literally and keeps owner conflicts unclassified', () => {
+  const mappings = [
+    { id: 'editor-1', name: '甲剪辑', markers: ['v.1', '< 3'], titleNames: ['张三', '小张'] },
+    { id: 'editor-2', name: '乙剪辑', markers: ['[乙]'], titleNames: ['李四'] },
+  ];
+  const cases = [
+    ['v.1 <  3', 'editor-1'], ['<3', 'editor-1'], ['＜3', '未分类'], ['vX1', '未分类'],
+    ['张三 小张', 'editor-1'], ['李四', 'editor-2'], ['v.1 李四', 'editor-1'],
+    ['小张 李四', '未分类'], ['v.1 [乙] 李四', '未分类'], ['⁃⩊⁃', '⁃ ⩊ ⁃'],
+  ];
+  for (const [title, marker] of cases) {
+    assert.equal(detectMarker(`示例 ${title}`, mappings), marker, title);
+  }
+});
+
+test('re-evaluates imported titles using active mappings and stable editor IDs', () => {
+  const parsed = parseWorkbook(workbook({
+    千川素材: [
+      qcHeaders,
+      ['推商品', '001', '示例 kk', 1500, 25000],
+      ['推商品', '002', '示例 0v0', 1600, 26000],
+      ['推直播间', '003', '示例 张三', 1800, 30000],
+      ['推直播间', '004', '排除 ๑>ᴗO๑ kk', 2000, 31000],
+    ],
+  }));
+  const files = [{ ...parsed, id: 'qc', name: '千川.xlsx' }];
+  const original = structuredClone(files);
+  assert.deepEqual(compute(files).groups.map(({ marker }) => marker), ['0v0', '未分类']);
+
+  const editorMappings = DEFAULT_EDITOR_MAPPINGS.map(mapping => mapping.id === '0v0'
+    ? { ...mapping, name: '新显示名称', markers: ['0v0'] }
+    : mapping);
+  editorMappings.push({ id: 'editor-1', name: '新增拍剪', markers: ['kk'], titleNames: ['张三'] });
+  const result = compute(files, { editorMappings });
+  assert.deepEqual(result.groups.map(({ marker, videoCount, spend }) => [marker, videoCount, spend]), [
+    ['0v0', 1, 1600], ['editor-1', 2, 3300],
+  ]);
+  assert.equal(getEditorMapping('0v0', editorMappings)?.name, '新显示名称');
+  assert.equal(getEditorMapping('0v0')?.name, '小孔');
+  assert.equal(result.excludedRowCount, 1);
+  assert.deepEqual(files, original);
 });
 
 test('groups marker variants and full names by editor while merging only identical titles', () => {
@@ -315,4 +358,11 @@ test('retains larger Qianchuan exposure and produces a valid empty result', () =
   assert.equal(result.groups[0].marker, '未分类');
   assert.equal(result.upgradedCount, 0);
   assert.equal(compute([], { douyinDuplicate: 'max' }).totals.videoCount, 0);
+});
+
+test('computes spend bands using custom spendThresholds', () => {
+  const files = [file('qc', 'qianchuan', [row('a ww', 499, 20000), row('b ww', 500, 20000), row('c ww', 1500, 20000)])];
+  const result = compute(files, { spendThresholds: [500, 1500, 4000, 8000, 15000, 30000] });
+  assert.equal(result.totals.belowSpend, 1);
+  assert.deepEqual(result.totals.spendBands, [1, 1, 0, 0, 0, 0]);
 });

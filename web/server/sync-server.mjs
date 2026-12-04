@@ -3,7 +3,6 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import * as XLSX from 'xlsx';
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const maxBodyBytes = 30 * 1024 * 1024;
@@ -94,7 +93,8 @@ function fileName(shopName, receivedAt, source) {
   return `${safeName}-${label}-${date.year}-${date.month}-${date.day}_${date.hour}-${date.minute}-${date.second}.xlsx`;
 }
 
-function workbookBytes({ file, snapshots }) {
+async function workbookBytes({ file, snapshots }) {
+  const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
   workbook.Custprops = {
     VideoCollectionSync: JSON.stringify({
@@ -238,11 +238,12 @@ export async function createSyncServer({
         const record = records.get(detail[1]);
         if (!record) throw fail('同步文件不存在，请刷新列表。', 404);
         if (!detail[2]) return json(response, 200, record);
+        const bytes = await workbookBytes(record);
         response.writeHead(200, {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
           'Content-Disposition': `attachment; filename="video-collection.xlsx"; filename*=UTF-8''${encodeURIComponent(record.file.name)}`,
         });
-        return response.end(workbookBytes(record));
+        return response.end(bytes);
       }
       if (path.startsWith('/api/')) throw fail('接口不存在。', 404);
       if (request.method !== 'GET' && request.method !== 'HEAD') throw fail('不支持此请求。', 405);
