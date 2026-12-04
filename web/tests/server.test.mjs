@@ -73,30 +73,49 @@ async function fixture(t) {
   };
 }
 
-test('sync persists only canonical data and downloads the two original detail sheets', async (t) => {
+test('sync persists canonical data and downloads each Qianchuan bucket with Douyin last', async (t) => {
   const app = await fixture(t);
   const body = payload();
   body.cookies = 'not-persisted';
-  body.snapshots[0].signedUrl = 'not-persisted';
-  body.snapshots[0].shop.token = 'not-persisted';
-  body.snapshots[0].rows[0].credentials = 'not-persisted';
+  const [qianchuan, compass] = body.snapshots;
+  qianchuan.signedUrl = 'not-persisted';
+  qianchuan.shop.token = 'not-persisted';
+  const [mainRow] = qianchuan.rows;
+  const lowImpressions = {
+    promotionType: '推直播间', materialId: '234', title: '测试低展现 ww',
+    spendYuan: 1280.15, impressions: 15000, bucket: 'lowImpressions',
+  };
+  const lowSpend = {
+    promotionType: '推商品', materialId: '345', title: '测试低消耗 ww',
+    spendYuan: 800.25, impressions: 21000, bucket: 'lowSpend',
+  };
+  qianchuan.rows.push(lowImpressions, lowSpend);
+  qianchuan.scanned = qianchuan.rows.length;
+  qianchuan.rows[0] = { ...mainRow, credentials: 'not-persisted' };
+  compass.rows[0].bucket = 'lowSpend';
   const response = await app.post(body);
   assert.equal(response.status, 200);
   const { file } = await response.json();
   assert.equal(file.source, undefined);
   assert.equal(file.shopName, '测试店铺');
-  assert.equal(file.rowCount, 2);
+  assert.equal(file.rowCount, 4);
   assert.equal(file.startDate, '2026-11-01');
   assert.match(file.name, /^测试店铺-抖店\+千川-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.xlsx$/);
   const stored = await readFile(join(app.dataDir, `${file.id}.json`), 'utf8');
   assert.doesNotMatch(stored, /not-persisted|cookies|signedUrl|credentials|token/);
   const detail = await (await fetch(`${app.base}/api/sync/files/${file.id}`)).json();
-  assert.equal(detail.snapshots[0].rows[0].spendYuan, 1500.25);
+  assert.deepEqual(detail.snapshots[0].rows, [mainRow, lowImpressions, lowSpend]);
+  assert.deepEqual(detail.snapshots[1].rows, [{ title: '测试视频 ww', watchCount: 35000 }]);
   const download = await fetch(`${app.base}/api/sync/files/${file.id}/download`);
   assert.equal(download.status, 200);
   const workbook = XLSX.read(await download.arrayBuffer());
-  assert.deepEqual(workbook.SheetNames, ['千川素材', '自营视频']);
-  assert.equal(workbook.Sheets['千川素材'].D2.v, 1500.25);
+  assert.deepEqual(workbook.SheetNames, ['千川素材', '千川低展现', '千川低消耗', '自营视频']);
+  for (const [sheet, row] of [['千川素材', mainRow], ['千川低展现', lowImpressions], ['千川低消耗', lowSpend]]) {
+    assert.deepEqual(XLSX.utils.sheet_to_json(workbook.Sheets[sheet], { header: 1 }), [
+      ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
+      [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions],
+    ]);
+  }
   assert.equal(workbook.Sheets['自营视频'].B2.v, 35000);
   const provenance = JSON.parse(workbook.Custprops.VideoCollectionSync);
   assert.equal(provenance.schemaVersion, 1);
@@ -104,6 +123,7 @@ test('sync persists only canonical data and downloads the two original detail sh
   assert.deepEqual(provenance.sources, detail.snapshots.map(({ source, scope, startDate, endDate, collectedAt }) => ({ source, scope, startDate, endDate, collectedAt })));
   await app.restart();
   assert.deepEqual((await app.list()).files, [file]);
+  assert.deepEqual(await (await fetch(`${app.base}/api/sync/files/${file.id}`)).json(), detail);
 });
 
 test('each platform can sync its own shop, period and capture time and download its detail sheet after restart', async (t) => {
@@ -143,8 +163,13 @@ test('each platform can sync its own shop, period and capture time and download 
     const download = await fetch(`${app.base}/api/sync/files/${file.id}/download`);
     assert.equal(download.status, 200);
     const workbook = XLSX.read(await download.arrayBuffer());
-    assert.deepEqual(workbook.SheetNames, [sheet]);
+    assert.deepEqual(workbook.SheetNames, snapshot.source === 'qianchuan' ? [sheet, '千川低展现', '千川低消耗'] : [sheet]);
     assert.equal(workbook.Sheets[sheet][cell].v, value);
+    if (snapshot.source === 'qianchuan') {
+      assert.equal(Object.hasOwn(detail.snapshots[0].rows[0], 'bucket'), false);
+      assert.equal(workbook.Sheets['千川低展现']['!ref'], 'A1:E1');
+      assert.equal(workbook.Sheets['千川低消耗']['!ref'], 'A1:E1');
+    }
     assert.deepEqual(JSON.parse(workbook.Custprops.VideoCollectionSync).file, file);
   }
 });
@@ -200,6 +225,8 @@ test('invalid periods, mismatched shops, stale pairs and invalid metrics are rej
     (body) => { body.snapshots[1].shop = { key: 'v1:other', name: '测试店铺' }; },
     (body) => { body.snapshots[1].collectedAt = '2026-11-29T00:00:00Z'; },
     (body) => { body.snapshots[0].rows[0].spendYuan = -1; },
+    (body) => { body.snapshots[0].rows[0].bucket = 'unknown'; },
+    (body) => { body.snapshots[0].rows[0].bucket = null; },
     (body) => { body.snapshots[1].rows[0].watchCount = 2.5; },
     (body) => { body.snapshots[0].startDate = '2026-02-30'; },
     (body) => { body.snapshots[0].complete = false; },
@@ -236,6 +263,8 @@ test('completed empty captures remain valid', async (t) => {
   const download = await fetch(`${app.base}/api/sync/files/${file.id}/download`);
   const workbook = XLSX.read(await download.arrayBuffer());
   assert.equal(workbook.Sheets['千川素材']['!ref'], 'A1:E1');
+  assert.equal(workbook.Sheets['千川低展现']['!ref'], 'A1:E1');
+  assert.equal(workbook.Sheets['千川低消耗']['!ref'], 'A1:E1');
   assert.equal(workbook.Sheets['自营视频']['!ref'], 'A1:B1');
 });
 

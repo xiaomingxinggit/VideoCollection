@@ -79,9 +79,12 @@ test('downloaded sync workbooks retain their source identities when uploaded aga
   assert.equal(result.videos[0].impressions, 40000);
 });
 
-function singleSourceDownload(file, source, sheetName, cells) {
+function singleSourceDownload(file, source, sheetName, cells, supplementalSheets = {}) {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells), sheetName);
+  for (const [name, rows] of Object.entries(supplementalSheets)) {
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
+  }
   if (source) {
     book.Custprops = {
       VideoCollectionSync: JSON.stringify({ schemaVersion: 1, file, sources: [source] })
@@ -90,6 +93,37 @@ function singleSourceDownload(file, source, sheetName, cells) {
   }
   return XLSX.write(book, { type: 'array', bookType: 'xlsx' });
 }
+
+test('sync and downloaded Qianchuan supplements share one source and the same tier totals', () => {
+  const file = {
+    id: 'b'.repeat(64), name: '测试店铺-千川-2026-12-01_16-00-00.xlsx', source: 'qianchuan',
+    shopName: '测试店铺', startDate: '2026-11-01', endDate: '2026-11-30',
+    receivedAt: '2026-12-01T08:00:00Z', rowCount: 2, revision: 'supplemental',
+  };
+  const provenance = { source: file.source, scope: 'v1:account1', startDate: file.startDate, endDate: file.endDate, collectedAt: file.receivedAt };
+  const rows = [
+    { promotionType: '推商品', materialId: '001', title: '低展现 ww', spendYuan: 1500, impressions: 12000, bucket: 'lowImpressions' },
+    { promotionType: '推直播间', materialId: '002', title: '低消耗 ww', spendYuan: 500, impressions: 42000, bucket: 'lowSpend' },
+  ];
+  const headers = ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'];
+  const buffer = singleSourceDownload(file, provenance, '千川素材', [headers], {
+    千川低展现: [headers, ['推商品', '001', '低展现 ww', 1500, 12000]],
+    千川低消耗: [headers, ['推直播间', '002', '低消耗 ww', 500, 42000]],
+  });
+  const original = syncImport(file, [{ ...provenance, rows }], detectMarker);
+  const imported = syncedWorkbook(buffer, parseUpload(buffer, file.name));
+  assert.deepEqual(imported.sources.map(source => source.id), original.sources.map(source => source.id));
+  const sources = calculationSources([original, imported]);
+  assert.equal(sources.length, 1);
+  const result = compute(sources);
+  assert.deepEqual(compute(calculationSources([original])), result);
+  assert.equal(result.rawRowCount, 2);
+  assert.equal(result.totals.videoCount, 2);
+  assert.equal(result.totals.spend, 2000);
+  assert.equal(result.totals.impressions, 54000);
+  assert.deepEqual(result.totals.spendBands, [1, 0, 0, 0, 0, 0]);
+  assert.deepEqual(result.totals.impressionBands, [0, 1, 0, 0, 0, 0]);
+});
 
 test('single-source sync and XLSX re-import share identity with the matching source of legacy pairs', () => {
   const examples = [{

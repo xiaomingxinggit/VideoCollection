@@ -3,13 +3,41 @@ import * as XLSX from 'xlsx';
 export type Platform = 'qianchuan' | 'douyin';
 export type DuplicateMode = 'max' | 'sum';
 
-export const MARKERS = ['ww', '++ / ＋＋', '^w^', "⸝⸝'ᜊ'⸝⸝", '<3 / < 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑', '0v0', ':)', '未分类'];
-const excludedMarkerPatterns = [/⁃\s*⩊\s*⁃/, /๑>ᴗO๑/];
-const markerPatterns = [/ww/, /\+\+|＋＋/, /\^w\^/, /⸝⸝'ᜊ'⸝⸝/, /<\s*3/, /\^\^/, /kk/, ...excludedMarkerPatterns, /0v0/, /:\)/];
+interface EditorMapping {
+  name: string;
+  marker: string;
+  markerLabel?: string;
+  pattern: RegExp;
+  titleNames?: string[];
+}
+
+const editorMappings: EditorMapping[] = [
+  { name: '彦如', marker: 'ww', pattern: /ww/, titleNames: ['龚彦如', '龚彦茹'] },
+  { name: '佳佳', marker: '++ / ＋＋', pattern: /\+\+|＋＋/, titleNames: ['胡佳'] },
+  { name: '宛亭', marker: '^w^', pattern: /\^w\^/, titleNames: ['吴宛亭'] },
+  { name: '思旋', marker: '⸝⸝\'ᜊ\'⸝⸝', pattern: /⸝⸝'ᜊ'⸝⸝/, titleNames: ['曹思旋'] },
+  { name: '小妤', marker: '<3 / < 3', markerLabel: '<3 / < 3 / ＜3', pattern: /[<＜]\s*3/ },
+  { name: '欣宇', marker: '^^', pattern: /\^\^/, titleNames: ['黄欣宇'] },
+  { name: '小孔', marker: '0v0', markerLabel: '0v0 / kk', pattern: /0v0|kk/, titleNames: ['孔燕娟'] },
+  { name: '甜甜', marker: ':)', pattern: /:\)/ },
+];
+const excludedMarkers = [
+  { marker: '⁃ ⩊ ⁃', pattern: /⁃\s*⩊\s*⁃/ },
+  { marker: '๑>ᴗO๑', pattern: /๑>ᴗO๑/ },
+];
+const markerRules = [...editorMappings, ...excludedMarkers];
+export const MARKERS = [...markerRules.map(({ marker }) => marker), '未分类'];
+
+export function getEditorMapping(marker: string) {
+  return editorMappings.find(mapping => mapping.marker === marker);
+}
 
 export function detectMarker(title: string): string {
-  const matches = markerPatterns.flatMap((pattern, index) => pattern.test(title) ? [MARKERS[index]] : []);
-  return matches.length === 1 ? matches[0] : '未分类';
+  const markerMatches = markerRules.filter(({ pattern }) => pattern.test(title));
+  if (markerMatches.length) return markerMatches.length === 1 ? markerMatches[0].marker : '未分类';
+
+  const nameMatches = editorMappings.filter(({ titleNames }) => titleNames?.some(name => title.includes(name)));
+  return nameMatches.length === 1 ? nameMatches[0].marker : '未分类';
 }
 
 export interface Band {
@@ -82,6 +110,7 @@ const requiredFields: Record<Platform, string[]> = {
   douyin: ['标题', '观看次数'],
 };
 const platformLabels: Record<Platform, string> = { qianchuan: '千川', douyin: '抖店' };
+const qianchuanSupplementalSheets = new Set(['千川低展现', '千川低消耗']);
 
 interface DetailSheet {
   sheetName: string;
@@ -90,7 +119,7 @@ interface DetailSheet {
   headers: string[];
 }
 
-function parseDetailRows({ platform, cells, headers }: DetailSheet, allowEmpty = false): DataRow[] {
+function parseDetailRows({ platform, cells, headers }: DetailSheet): DataRow[] {
   for (const field of requiredFields[platform]) {
     if (headers.filter((header) => header === field).length > 1) {
       throw new Error(`明细表有重复的「${field}」列，请保留正确的一列后上传。`);
@@ -118,7 +147,6 @@ function parseDetailRows({ platform, cells, headers }: DetailSheet, allowEmpty =
       } : {}),
     });
   });
-  if (!rows.length && !allowEmpty) throw new Error('明细表没有可计算的数据行，请上传包含视频明细的文件。');
   return rows;
 }
 
@@ -135,6 +163,10 @@ function parseDetailSheets(buffer: ArrayBuffer, allowEmptySyncSheet = false): Pa
     const headers = (cells[0] ?? []).map((value) => String(value ?? '').trim());
     const platforms = (['qianchuan', 'douyin'] as const).filter((platform) => requiredFields[platform].every((field) => headers.includes(field)));
     if (platforms.length > 1) throw new Error(`工作表「${sheetName}」混有两个平台的字段，请分别保留两张原始明细表。`);
+    if (qianchuanSupplementalSheets.has(sheetName) && !platforms.includes('qianchuan')) {
+      const missing = requiredFields.qianchuan.filter(field => !headers.includes(field));
+      throw new Error(`未找到完整明细表：工作表「${sheetName}」缺少「${missing.join('、')}」，请重新导出。`);
+    }
     if (platforms.length === 1) candidates.push({ sheetName, platform: platforms[0], cells, headers });
     else {
       for (const platform of ['qianchuan', 'douyin'] as const) {
@@ -149,20 +181,25 @@ function parseDetailSheets(buffer: ArrayBuffer, allowEmptySyncSheet = false): Pa
   if (candidates.length === 0) {
     throw new Error('未找到完整明细表。千川需要「素材名称、消耗（元）、展现（次）」；抖店需要「标题、观看次数」。');
   }
+  const primarySheets = candidates.filter(({ sheetName }) => !qianchuanSupplementalSheets.has(sheetName));
+  const supplementalSheets = candidates.filter(({ sheetName }) => qianchuanSupplementalSheets.has(sheetName));
+  if (supplementalSheets.length && !primarySheets.some(sheet => sheet.platform === 'qianchuan' && sheet.sheetName === '千川素材')) {
+    throw new Error('千川低展现或低消耗明细需要与「千川素材」工作表一起导入。');
+  }
   for (const platform of ['qianchuan', 'douyin'] as const) {
-    if (candidates.filter((sheet) => sheet.platform === platform).length > 1) {
+    if (primarySheets.filter((sheet) => sheet.platform === platform).length > 1) {
       throw new Error(`文件中有多张${platformLabels[platform]}明细表，请每个平台只保留一张原始明细表，避免重复统计。`);
     }
   }
   const ignoredSheets = workbook.SheetNames.filter((name) => !candidates.some((sheet) => sheet.sheetName === name));
-  const allowEmpty = candidates.length === 2
+  const allowEmpty = primarySheets.length === 2
     || (allowEmptySyncSheet && Object.hasOwn(workbook.Custprops ?? {}, 'VideoCollectionSync'));
-  return candidates.map((sheet) => ({
-    platform: sheet.platform,
-    rows: parseDetailRows(sheet, allowEmpty),
-    sheetName: sheet.sheetName,
-    ignoredSheets,
-  }));
+  return primarySheets.map((sheet) => {
+    const detailSheets = sheet.platform === 'qianchuan' ? [sheet, ...supplementalSheets] : [sheet];
+    const rows = detailSheets.flatMap(parseDetailRows);
+    if (!rows.length && !allowEmpty) throw new Error('明细表没有可计算的数据行，请上传包含视频明细的文件。');
+    return { platform: sheet.platform, rows, sheetName: sheet.sheetName, ignoredSheets };
+  });
 }
 
 export function parseWorkbook(buffer: ArrayBuffer): ParsedWorkbook {
@@ -260,7 +297,7 @@ export function compute(files: SourceFile[], options: { douyinDuplicate: Duplica
   for (const file of files) {
     for (const row of file.rows) {
       const title = row.title.trim();
-      if (excludedMarkerPatterns.some(pattern => pattern.test(title))) {
+      if (excludedMarkers.some(({ pattern }) => pattern.test(title))) {
         excludedRowCount += 1;
         continue;
       }

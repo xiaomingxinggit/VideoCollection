@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
-import { compute, detectMarker, IMPRESSION_BANDS, MARKERS, parseUpload, parseWorkbook, SPEND_BANDS } from '../src/domain.ts';
+import { compute, detectMarker, IMPRESSION_BANDS, parseUpload, parseWorkbook, SPEND_BANDS } from '../src/domain.ts';
 
 function workbook(sheets) {
   const book = XLSX.utils.book_new();
@@ -14,19 +14,47 @@ const dyHeaders = ['标题', '观看次数'];
 const row = (title, spend, impressions) => ({ title, marker: detectMarker(title), spend, impressions, sourceRow: 2 });
 const file = (id, platform, rows) => ({ id, name: `${id}.xlsx`, platform, rows, sheetName: '明细', ignoredSheets: [] });
 
-test('recognizes all markers and equivalent spellings without assigning ambiguous titles', () => {
-  const spellings = ['ww', '++', '^w^', "⸝⸝'ᜊ'⸝⸝", '< 3', '^^', 'kk', '⁃ ⩊ ⁃', '๑>ᴗO๑', '0v0', ':)'];
-  spellings.forEach((marker, index) => assert.equal(detectMarker(`示例视频 ${marker} #话题`), MARKERS[index]));
-  assert.equal(detectMarker('示例＋＋#话题'), MARKERS[1]);
-  assert.equal(detectMarker('示例<3#话题'), MARKERS[4]);
-  assert.equal(detectMarker('示例⁃⩊⁃#话题'), MARKERS[7]);
-  assert.equal(detectMarker('没有记号'), '未分类');
-  assert.equal(detectMarker('示例 ww ++'), '未分类');
-  assert.equal(detectMarker('示例 0v0 :)'), '未分类');
+test('recognizes existing markers and groups equivalent spellings under canonical labels', () => {
+  const cases = [
+    ['ww', 'ww'], ['++', '++ / ＋＋'], ['＋＋', '++ / ＋＋'], ['^w^', '^w^'],
+    ["⸝⸝'ᜊ'⸝⸝", "⸝⸝'ᜊ'⸝⸝"], ['<3', '<3 / < 3'], ['< 3', '<3 / < 3'],
+    ['＜3', '<3 / < 3'], ['＜ 3', '<3 / < 3'], ['<3 ＜ 3', '<3 / < 3'],
+    ['^^', '^^'], ['⁃ ⩊ ⁃', '⁃ ⩊ ⁃'], ['⁃⩊⁃', '⁃ ⩊ ⁃'], ['๑>ᴗO๑', '๑>ᴗO๑'],
+    ['0v0', '0v0'], ['kk', '0v0'], ['0v0 kk', '0v0'], [':)', ':)'],
+  ];
+  for (const [spelling, marker] of cases) {
+    assert.equal(detectMarker(`示例视频 ${spelling} #话题`), marker, spelling);
+  }
+});
+
+test('uses confirmed full names only as a fallback for titles without recognized markers', () => {
+  const cases = [
+    ['龚彦如', 'ww'], ['龚彦茹', 'ww'], ['龚彦如 龚彦茹', 'ww'], ['胡佳', '++ / ＋＋'],
+    ['吴宛亭', '^w^'], ['曹思旋', "⸝⸝'ᜊ'⸝⸝"], ['黄欣宇', '^^'], ['孔燕娟', '0v0'],
+    ['kk 胡佳', '0v0'], ['＜3 吴宛亭', '<3 / < 3'],
+    ['ww ++ 胡佳', '未分类'], ['0v0 :)', '未分类'], ['吴宛亭 胡佳', '未分类'],
+    ['没有记号', '未分类'], ['tt', '未分类'], ['王玲', '未分类'],
+  ];
+  for (const [title, marker] of cases) {
+    assert.equal(detectMarker(`示例 ${title}.mp4`), marker, title);
+  }
+});
+
+test('groups marker variants and full names by editor while merging only identical titles', () => {
+  const result = compute([
+    file('qc-a', 'qianchuan', [row('鞋款 kk', 1000, 20000), row('鞋款 0v0', 2000, 30000), row('鞋款 <3', 5000, 20000)]),
+    file('qc-b', 'qianchuan', [row('鞋款 kk', 3000, 10000), row('鞋款 孔燕娟', 1500, 20000), row('鞋款 ＜3', 3000, 20000)]),
+  ]);
+  assert.deepEqual(result.videos.map(({ title, spend }) => [title, spend]), [
+    ['鞋款 kk', 4000], ['鞋款 0v0', 2000], ['鞋款 <3', 5000], ['鞋款 孔燕娟', 1500], ['鞋款 ＜3', 3000],
+  ]);
+  assert.deepEqual(result.groups.map(({ marker, videoCount, spend }) => [marker, videoCount, spend]), [
+    ['<3 / < 3', 2, 8000], ['0v0', 3, 7500],
+  ]);
 });
 
 test('excludes blocked titles from both platforms while counting new markers and preserving source data', () => {
-  const excludedTitles = ['排除 ๑>ᴗO๑', '排除 ⁃ ⩊ ⁃', '排除 ⁃⩊⁃', '排除 ⁃  ⩊   ⁃', '混合 ww ๑>ᴗO๑', '混合 :) ⁃ ⩊ ⁃'];
+  const excludedTitles = ['排除 ๑>ᴗO๑', '排除 ⁃ ⩊ ⁃', '排除 ⁃⩊⁃', '排除 ⁃  ⩊   ⁃ 胡佳', '混合 ww ๑>ᴗO๑', '混合 :) ⁃ ⩊ ⁃'];
   const files = [
     file('qc', 'qianchuan', [...excludedTitles.map(title => row(title, 50000, 3000000)), row('正常 0v0', 1000, 20000), row('正常 ww', 2000, 35000)]),
     file('dy', 'douyin', [...excludedTitles.map(title => row(title, 0, 4000000)), row('正常 0v0', 0, 40000), row('正常 :)', 0, 100000), row('未识别标题', 0, 20000)]),
@@ -77,6 +105,50 @@ test('parses only the raw data sheet, preserving source rows and optional proven
   assert.equal(douyin.rows[0].impressions, 0);
 });
 
+test('combines supplemental Qianchuan sheets into one input for both tiers', () => {
+  const parsed = parseWorkbook(workbook({
+    千川素材: [qcHeaders],
+    千川低展现: [qcHeaders, ['推商品', '001', '低展现 ww', 1800, 15000], ['推商品', '002', '同标题 ww', 2400, 12000]],
+    千川低消耗: [qcHeaders, ['推直播间', '003', '低消耗 ww', 500, 42000], ['推直播间', '002', '同标题 ww', 650, 25000]],
+    千川分组汇总: [['颜文字记号', '消耗（元）', '展现（次）'], ['ww', 5350, 94000]],
+  }));
+  assert.equal(parsed.platform, 'qianchuan');
+  assert.equal(parsed.sheetName, '千川素材');
+  assert.deepEqual(parsed.ignoredSheets, ['千川分组汇总']);
+  assert.deepEqual(parsed.rows.map(({ promotionType, materialId, title, spend, impressions }) => [promotionType, materialId, title, spend, impressions]), [
+    ['推商品', '001', '低展现 ww', 1800, 15000],
+    ['推商品', '002', '同标题 ww', 2400, 12000],
+    ['推直播间', '003', '低消耗 ww', 500, 42000],
+    ['推直播间', '002', '同标题 ww', 650, 25000],
+  ]);
+
+  const result = compute([{ ...parsed, id: 'qc', name: '千川.xlsx' }]);
+  const merged = result.videos.find(video => video.title === '同标题 ww');
+  assert.equal(result.rawRowCount, 4);
+  assert.equal(result.totals.videoCount, 3);
+  assert.equal(result.totals.spend, 5350);
+  assert.equal(result.totals.impressions, 94000);
+  assert.equal(merged.spend, 3050);
+  assert.equal(merged.impressions, 37000);
+  assert.deepEqual(result.totals.spendBands, [1, 1, 0, 0, 0, 0]);
+  assert.deepEqual(result.totals.impressionBands, [0, 2, 0, 0, 0, 0]);
+  assert.equal(result.totals.belowSpend, 1);
+  assert.equal(result.totals.belowImpressions, 1);
+});
+
+test('requires the main Qianchuan sheet and valid columns when supplemental sheets are present', () => {
+  const lowImpressions = [qcHeaders, ['推商品', '001', '低展现 ww', 1800, 15000]];
+  assert.throws(() => parseWorkbook(workbook({ 千川低展现: lowImpressions })), /千川素材/);
+  assert.throws(() => parseWorkbook(workbook({
+    千川素材: [qcHeaders],
+    千川低展现: lowImpressions,
+    千川低消耗: [['素材名称', '消耗（元）']],
+  })), /缺少「展现（次）」/);
+  assert.throws(() => parseWorkbook(workbook({
+    千川素材: [qcHeaders], 千川低展现: [qcHeaders], 千川低消耗: [qcHeaders],
+  })), /没有可计算的数据行/);
+});
+
 test('rejects missing fields, missing titles, invalid numbers, empty or ambiguous workbooks', () => {
   assert.throws(() => parseWorkbook(workbook({ 明细: [['素材名称', '展现（次）'], ['示例', 30000]] })), /未找到完整明细表/);
   for (const value of [null, '', '未知', -1, Infinity, true, '1,2']) {
@@ -101,9 +173,11 @@ test('identifies source and hyphenated shop names from the right of the new file
   assert.equal(douyin.sheets[0].platform, 'douyin');
 });
 
-test('accepts a combined export with one raw sheet per platform and ignores old summaries', () => {
+test('accepts a combined export with Qianchuan supplements and ignores old summaries', () => {
   const parsed = parseUpload(workbook({
     千川素材: [qcHeaders, ['推商品', '0001', '示例 ww', 1500, 20000]],
+    千川低展现: [qcHeaders],
+    千川低消耗: [qcHeaders, ['推商品', '0002', '低消耗 ww', 350, 21000]],
     自营视频: [dyHeaders, ['示例 ww', 40000]],
     千川分组汇总: [['颜文字记号', '消耗（元）', '展现（次）'], ['ww', 1500, 20000]],
   }), '示例-品牌店-抖店+千川-2026-12-02_11-00-00.xlsx');
@@ -112,9 +186,9 @@ test('accepts a combined export with one raw sheet per platform and ignores old 
   assert.deepEqual(parsed.sheets.map((sheet) => sheet.platform), ['qianchuan', 'douyin']);
   assert.deepEqual(parsed.sheets.map((sheet) => sheet.ignoredSheets), [['千川分组汇总'], ['千川分组汇总']]);
   const result = compute(parsed.sheets.map((sheet) => ({ ...sheet, id: sheet.platform, name: '合并文件.xlsx' })));
-  assert.equal(result.totals.videoCount, 1);
-  assert.equal(result.totals.spend, 1500);
-  assert.equal(result.totals.impressions, 40000);
+  assert.equal(result.totals.videoCount, 2);
+  assert.equal(result.totals.spend, 1850);
+  assert.equal(result.totals.impressions, 61000);
 });
 
 test('accepts empty completed platforms in combined exports while keeping single-platform validation', () => {

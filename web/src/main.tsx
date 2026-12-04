@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { compute, parseUpload, SPEND_BANDS, IMPRESSION_BANDS, type Platform } from './domain';
+import { compute, getEditorMapping, parseUpload, SPEND_BANDS, IMPRESSION_BANDS, type Platform } from './domain';
 import { calculationSources, combineImports, syncedWorkbook, type ImportedFile } from './sync';
 import { SyncFiles, useSyncFiles } from './SyncFiles';
 import { mountGlass } from './glass';
@@ -11,16 +11,7 @@ const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractio
 const money = (value: number) => value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const platformName = (platform: Platform) => platform === 'qianchuan' ? '千川' : '抖店';
 const displayText = (value: string) => value.replace(/\u00b7/g, ' ');
-const editorNames: Record<string, string> = {
-  '^w^': '宛亭',
-  '++ / ＋＋': '佳佳',
-  ww: '彦如',
-  "⸝⸝'ᜊ'⸝⸝": '思旋',
-  '0v0': '小孔',
-  '^^': '欣宇',
-  ':)': '甜甜',
-  '<3 / < 3': '小妤',
-};
+const groupLabel = (marker: string) => marker === '未分类' ? '未识别颜文字' : getEditorMapping(marker)?.markerLabel ?? displayText(marker);
 
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, React.ReactNode> = {
@@ -76,11 +67,11 @@ function App() {
   const result = useMemo(() => compute(files, { douyinDuplicate: 'max' }), [files]);
   const groups = result.groups;
   const videos = result.videos.filter(video => {
-    const editor = editorNames[video.marker];
+    const editor = getEditorMapping(video.marker);
     if (selectedMarker !== null && video.marker !== selectedMarker) return false;
     if (detailFilter === 'mapped' && !editor) return false;
     if (detailFilter === 'unmapped' && editor) return false;
-    return displayText(`${video.title} ${editor || '未映射'} ${video.marker}`).toLowerCase().includes(displayText(search.trim()).toLowerCase());
+    return displayText(`${video.title} ${editor?.name ?? '未映射'} ${video.marker}`).toLowerCase().includes(displayText(search.trim()).toLowerCase());
   });
   const bands = metric === 'spend' ? SPEND_BANDS : IMPRESSION_BANDS;
   const activeTotals = { bandCounts: metric === 'spend' ? result.totals.spendBands : result.totals.impressionBands };
@@ -205,7 +196,6 @@ function App() {
     }
   }
 
-  const groupLabel = (value: string) => value === '未分类' ? '未识别颜文字' : displayText(value);
   return <div className="app-shell">
     <header className="topbar glass glass-text" data-refract>
       <div className="brand-group">
@@ -237,8 +227,10 @@ function App() {
               {!groups.length && <tr className="empty-table"><td colSpan={8}>{files.length ? '暂无参与计算的视频' : '添加文件后显示计算结果'}</td></tr>}
               {groups.map(group => {
                 const counts = metric === 'spend' ? group.spendBands : group.impressionBands;
-                return <tr key={group.marker} className={`${editorNames[group.marker] ? '' : 'is-unmapped'} ${detailOpen && selectedMarker === group.marker ? 'is-selected' : ''}`} onClick={event => openDetails(group.marker, event.currentTarget.querySelector('button'))}>
-                  <th scope="row"><button className="person-cell" aria-label={`查看${editorNames[group.marker] ?? '未映射'} ${groupLabel(group.marker)}的明细`} aria-haspopup="dialog"><span className="person-name">{editorNames[group.marker] ?? '未映射'}</span><span className="kaomoji-tag">{groupLabel(group.marker)}</span></button></th>
+                const editor = getEditorMapping(group.marker);
+                const name = editor?.name ?? '未映射';
+                return <tr key={group.marker} className={`${editor ? '' : 'is-unmapped'} ${detailOpen && selectedMarker === group.marker ? 'is-selected' : ''}`} onClick={event => openDetails(group.marker, event.currentTarget.querySelector('button'))}>
+                  <th scope="row"><button className="person-cell" aria-label={`查看${name} ${groupLabel(group.marker)}的明细`} aria-haspopup="dialog"><span className="person-name">{name}</span><span className="kaomoji-tag">{groupLabel(group.marker)}</span></button></th>
                   {counts.map((count, band) => <td key={band} className="count-cell"><span className={`count-main ${count >= bands[band].target ? 'achieved' : ''} ${count === 0 ? 'is-zero' : ''}`}>{count >= bands[band].target && <Icon name="check" size={13}/>} {number(count)}</span></td>)}
                   <td className="sum-number">{number(counts.reduce((sum, count) => sum + count, 0))}</td>
                 </tr>;
@@ -257,7 +249,7 @@ function App() {
         <label className="search-field"><Icon name="search" size={18}/><input ref={detailSearch} aria-label="搜索视频、拍剪或颜文字" placeholder="搜索视频、拍剪或颜文字" value={search} onChange={event => setSearch(event.target.value)}/></label>
         <div className="filter-chips" aria-label="明细分类">
           {(['all', 'mapped', 'unmapped'] as const).map(filter => <button key={filter} className={`chip ${detailFilter === filter && selectedMarker === null ? 'is-active' : ''}`} aria-pressed={detailFilter === filter && selectedMarker === null} onClick={() => { setDetailFilter(filter); setSelectedMarker(null); }}>{filter === 'all' ? '全部' : filter === 'mapped' ? '已归属' : '未映射'}</button>)}
-          {selectedMarker !== null && <button className="chip is-active selection-chip" aria-label="清除拍剪筛选" onClick={() => setSelectedMarker(null)}>{editorNames[selectedMarker] ?? '未映射'} {groupLabel(selectedMarker)}<Icon name="close" size={12}/></button>}
+          {selectedMarker !== null && <button className="chip is-active selection-chip" aria-label="清除拍剪筛选" onClick={() => setSelectedMarker(null)}>{getEditorMapping(selectedMarker)?.name ?? '未映射'} {groupLabel(selectedMarker)}<Icon name="close" size={12}/></button>}
         </div>
       </div>
       <p className="detail-summary">{number(result.rawRowCount)} 行明细{result.excludedRowCount > 0 && `，排除 ${number(result.excludedRowCount)} 行后`}合并为 {number(result.videos.length)} 条视频</p>
@@ -266,7 +258,7 @@ function App() {
           const band = metric === 'spend' ? video.spendBand : video.impressionBand;
           return <article className="detail-item" key={video.title}>
             <div className="detail-item-top"><h3 className="detail-title" title={displayText(video.title)}>{displayText(video.title)}</h3><span className="detail-tier">{band < 0 ? '未入档' : `${bands[band].label}${metric === 'spend' ? ' 元' : ' 次'}`}</span></div>
-            <div className="detail-meta"><span className="detail-person">{editorNames[video.marker] ?? '未映射'}<span className="kaomoji-tag">{groupLabel(video.marker)}</span></span><strong className="detail-value">{metric === 'spend' ? `消耗 ¥${money(video.spend)}` : `展现 ${number(video.impressions)}`}</strong></div>
+            <div className="detail-meta"><span className="detail-person">{getEditorMapping(video.marker)?.name ?? '未映射'}<span className="kaomoji-tag">{groupLabel(video.marker)}</span></span><strong className="detail-value">{metric === 'spend' ? `消耗 ¥${money(video.spend)}` : `展现 ${number(video.impressions)}`}</strong></div>
             <details className="detail-provenance"><summary>数据来源</summary><div className="provenance-content">
               <p>{displayText(video.title)}</p>
               <dl className="provenance-grid">
@@ -308,13 +300,13 @@ function App() {
         <p>原始 Excel 和油猴采集数据会保留，可以重新导入或同步。</p>
         {clearError && <div className="error-message" role="alert">{displayText(clearError)}</div>}
       </> : <div className="rule-list">{[
-        ['颜文字分类', '按标题中的颜文字分类，汇总表首列显示对应的拍剪人名，未配置姓名的分类显示“未映射”。未识别或命中多个记号的标题单列“未分类”。全角 ＋＋ 与 ++、< 3 与 <3 归为同类。标题含 ๑>ᴗO๑ 或 ⁃ ⩊ ⁃（含空格变体）时不参与计算。'],
+        ['拍剪归属', '优先按标题里的颜文字归属，没有匹配的颜文字时按完整姓名匹配。同一人的颜文字变体合并统计，未命中或命中多人的标题显示“未映射”。标题含 ๑>ᴗO๑ 或 ⁃ ⩊ ⁃（含空格变体）时不参与计算。'],
         ['跨账户与店铺合并', '所有文件在同一统计期间内合并。视频标题去除首尾空白后完全一致才合并，保留标题中的话题、标点与颜文字。'],
         ['千川先叠加', '同标题视频的消耗、展现次数分别求和，包含推商品与推直播间的素材明细。'],
         ['展现取较大值', '最终展现 = 千川同标题展现合计与抖店同标题最高观看次数中的较大值。抖店数据不相加；抖店独有视频也计入展现统计。'],
         ['每档只计一次', '消耗从 1,000 元起、展现从 2 万次起入档。区间含下限、不含上限；低于最低档的视频单独计数。目标条数来自提供的考核截图，暂不计算分数。'],
         ['文件列表', '在油猴面板点击同步后，可从文件列表加入计算。记录按统计期间保存；同账户同期间的重复同步更新原数据，多文件共享的同一来源只计算一次。'],
-        ['使用明细数据', '自动识别千川、抖店和合并导出文件，只读取明细表。文件名时间是导出时间，不作为统计期间。请使用同一期间的无重叠导出，勿同时导入同一数据的单平台文件与合并文件。']
+        ['使用明细数据', '千川素材、低展现和低消耗明细都参与消耗与展现阶梯计算。文件名时间是导出时间，不作为统计期间。请使用同一期间的无重叠导出，勿同时导入同一数据的单平台文件与合并文件。']
       ].map(([title, content], index) => <div className="rule-row" key={title}><span className="rule-index">{index + 1}</span><div className="rule-content"><h3>{title}</h3><p>{content}</p></div></div>)}</div>}</div>
       {modal === 'sync' && <SyncFiles remote={remote} uploads={uploads} onBusy={setSyncBusy} onImport={next => { setUploads(next); setStatus('同步文件已加入，计算结果已更新'); setModal(null); }}/>}
       {modal === 'clear' && <div className="modal-footer"><button ref={cancelClearButton} className="button ghost" disabled={clearingCache} onClick={() => setModal(null)}>取消</button><button className="button danger" disabled={clearingCache} onClick={() => void clearCache()}>{clearingCache ? '正在清除…' : '确认清除'}</button></div>}

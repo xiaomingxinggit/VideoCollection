@@ -9,6 +9,11 @@ const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const maxBodyBytes = 30 * 1024 * 1024;
 const sourceLabels = { qianchuan: '千川', compass: '抖店' };
 const sourceNames = Object.keys(sourceLabels);
+const qianchuanSheets = [
+  ['千川素材', undefined],
+  ['千川低展现', 'lowImpressions'],
+  ['千川低消耗', 'lowSpend'],
+];
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -45,9 +50,13 @@ export function normalizePayload(value) {
           || !Number.isFinite(row.spendYuan) || row.spendYuan < 0 || !validCount(row.impressions)) {
           throw fail('千川消耗或展现数据无效，请重新采集。');
         }
+        if (!qianchuanSheets.some(([, bucket]) => bucket === row.bucket)) {
+          throw fail('千川素材分组无效，请重新采集。');
+        }
         return {
           promotionType: row.promotionType, materialId: row.materialId,
           title: row.title, spendYuan: row.spendYuan, impressions: row.impressions,
+          ...(row.bucket ? { bucket: row.bucket } : {}),
         };
       }
       if (!validCount(row.watchCount)) throw fail('抖店观看次数无效，请重新采集。');
@@ -94,17 +103,24 @@ function workbookBytes({ file, snapshots }) {
       sources: snapshots.map(({ source, scope, startDate, endDate, collectedAt }) => ({ source, scope, startDate, endDate, collectedAt })),
     }).replace(/[\u007f-\uffff]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`),
   };
-  for (const snapshot of snapshots) {
-    const qianchuan = snapshot.source === 'qianchuan';
-    const cells = qianchuan
-      ? [['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
-        ...snapshot.rows.map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions])]
-      : [['标题', '观看次数'], ...snapshot.rows.map((row) => [row.title, row.watchCount])];
+  const appendSheet = (name, cells, widths) => {
     const sheet = XLSX.utils.aoa_to_sheet(cells);
-    sheet['!cols'] = qianchuan ? [{ wch: 12 }, { wch: 22 }, { wch: 48 }, { wch: 16 }, { wch: 16 }]
-      : [{ wch: 58 }, { wch: 18 }];
+    sheet['!cols'] = widths.map((wch) => ({ wch }));
     sheet['!autofilter'] = { ref: sheet['!ref'] };
-    XLSX.utils.book_append_sheet(workbook, sheet, qianchuan ? '千川素材' : '自营视频');
+    XLSX.utils.book_append_sheet(workbook, sheet, name);
+  };
+  for (const snapshot of snapshots) {
+    if (snapshot.source === 'qianchuan') {
+      for (const [name, bucket] of qianchuanSheets) {
+        const rows = snapshot.rows.filter((row) => row.bucket === bucket);
+        appendSheet(name, [
+          ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
+          ...rows.map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions]),
+        ], [12, 22, 48, 16, 16]);
+      }
+    } else {
+      appendSheet('自营视频', [['标题', '观看次数'], ...snapshot.rows.map((row) => [row.title, row.watchCount])], [58, 18]);
+    }
   }
   return XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer', compression: true });
 }

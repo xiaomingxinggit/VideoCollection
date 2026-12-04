@@ -36,7 +36,7 @@ function loadQianchuanModule(globals = {}) {
   assert.notEqual(opening, -1, 'Qianchuan IIFE opening marker must exist');
   assert.notEqual(closing, -1, 'Qianchuan IIFE closing marker must exist');
   const exports = `
-    globalThis.__qianchuanTest = { csvText, currentShop, panelView, planBatch, summarize, workbookSnapshot };
+    globalThis.__qianchuanTest = { addPage, csvText, currentShop, panelView, planBatch, summarize, workbookSnapshot };
   `;
   const sharedOpening = userscriptSource.indexOf('const videoCollectionWorkbook = (() => {');
   const sharedClosing = userscriptSource.indexOf('\n})();', sharedOpening) + '\n})();'.length;
@@ -420,7 +420,7 @@ test('shared storage combines matching page snapshots into a workbook', () => {
   assert.equal(state.ready, true);
   assert.deepEqual(JSON.parse(JSON.stringify(state.items.map((item) => item.state))), ['done', 'done']);
   const result = workbook.module.buildWorkbook(state);
-  const sheetNames = ['千川素材', '自营视频'];
+  const sheetNames = ['千川素材', '千川低展现', '千川低消耗', '自营视频'];
   assert.deepEqual(result.SheetNames, sheetNames);
   assert.equal(result.Sheets['千川素材'].D2.v, 1234.56);
   assert.equal(result.Sheets['千川素材'].D2.t, 'n');
@@ -468,6 +468,7 @@ test('Qianchuan snapshot maps both promotion types without persisting signed lin
           id: 'live-1', name: '直播素材', spendCents: 123456, impressions: 45678,
           link: 'https://example.com/video.mp4?token=secret',
         }]]),
+        lowImpressions: new Map(), lowSpend: new Map(),
       },
       {
         mode: '1', offset: 8, spendCents: 200000, impressions: 50000,
@@ -475,6 +476,7 @@ test('Qianchuan snapshot maps both promotion types without persisting signed lin
           id: 'product-1', name: '商品素材', spendCents: 200000, impressions: 50000,
           link: 'https://example.com/product.mp4?token=secret',
         }]]),
+        lowImpressions: new Map(), lowSpend: new Map(),
       },
     ],
   };
@@ -491,6 +493,64 @@ test('Qianchuan snapshot maps both promotion types without persisting signed lin
   assert.match(csv, /"推直播间"/);
   assert.match(csv, /"推商品"/);
   assert.match(csv, /"合计"/);
+});
+
+test('Qianchuan scans later pages, applies three disjoint thresholds, and deduplicates within each promotion', () => {
+  const run = qianchuan.planBatch(['2', '1'].map((mode) => ({ mode, keyForPeriod: () => mode })));
+  const [live, product] = run.scans;
+  const material = (id, spend, impressions) => ({
+    Dimensions: { material_id: { Value: id }, material_name_v2: { Value: id } },
+    Metrics: {
+      stat_cost_for_roi2: { Value: spend },
+      live_show_count_for_roi2_v2: { Value: impressions },
+      product_show_count_for_roi2: { Value: impressions },
+    },
+  });
+  const first = [
+    material('zero-spend', 0, 21000),
+    material('later-qualified', 950, 20500),
+    material('low-spend', 999.99, 20001),
+    material('both-boundaries', 1000, 20000),
+    material('impression-boundary', 999.99, 20000),
+    material('spend-boundary', 1000, 19999),
+    material('low-impressions', 1000.01, 19999),
+    material('both-low', 999.99, 19999),
+  ];
+  const second = [
+    material('later-qualified', 1010, 20000),
+    material('low-spend', 1800, 1000),
+    material('late-low-impressions', 2400, 0),
+    material('bad-impressions', 2600, -1),
+    material('bad-spend', -1, 38000),
+    material('non-integer-impressions', 2600, 999.5),
+    material('non-finite-spend', Infinity, 38000),
+  ];
+  const total = first.length + second.length;
+  qianchuan.addPage(run, live, { total, rows: first });
+  assert.equal(live.complete, false);
+  assert.equal(live.offset, first.length);
+  qianchuan.addPage(run, live, { total, rows: second });
+  assert.equal(live.complete, true);
+  assert.equal(live.offset, total);
+  qianchuan.addPage(run, product, { total: 1, rows: [material('low-spend', 1400, 30000)] });
+
+  const snapshot = JSON.parse(JSON.stringify(qianchuan.workbookSnapshot(run)));
+  assert.equal(snapshot.scanned, total + 1);
+  assert.deepEqual(snapshot.rows.map(({ materialId, promotionType, bucket }) => [materialId, promotionType, bucket]), [
+    ['both-boundaries', '推直播间', undefined],
+    ['later-qualified', '推直播间', undefined],
+    ['low-impressions', '推直播间', 'lowImpressions'],
+    ['late-low-impressions', '推直播间', 'lowImpressions'],
+    ['zero-spend', '推直播间', 'lowSpend'],
+    ['low-spend', '推直播间', 'lowSpend'],
+    ['low-spend', '推商品', undefined],
+  ]);
+  assert.equal(snapshot.rows[2].spendYuan, 1000.01);
+  assert.equal(snapshot.rows[3].impressions, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(qianchuan.summarize(run))), {
+    scanned: total + 1, matches: 3, lowImpressions: 2, lowSpend: 2, spendCents: 341000, impressions: 70000,
+  });
+  assert.doesNotMatch(qianchuan.csvText(run), /low-impressions|zero-spend/);
 });
 
 test('both collectors persist completed snapshots before automatic period sync', () => {
@@ -806,25 +866,33 @@ test('Compass CSV has only title and watch-count columns', () => {
   assert.ok(lines.every((line) => (line.match(/","/g) ?? []).length === 1));
 });
 
-test('single-page Excel downloads preserve only the original detail rows', () => {
+test('single-page Excel downloads split tagged Qianchuan rows and preserve legacy detail rows', () => {
   const isolated = loadWorkbookModule();
   const period = { startDate: '2026-11-01', endDate: '2026-11-25' };
   const qianchuanRows = [
     { promotionType: '推直播间', materialId: '1234567890123456789', title: '=原始标题 ww #标签', spendYuan: 100.5, impressions: 25000 },
     { promotionType: '推商品', materialId: '1234567890123456789', title: '=原始标题 ww #标签', spendYuan: 200.25, impressions: 30000 },
     { promotionType: '推商品', materialId: 'm2', title: '普通无记号标题', spendYuan: 50, impressions: 10000 },
+    { promotionType: '推商品', materialId: 'm3', title: '高消耗低展现', spendYuan: 1000.01, impressions: 19999, bucket: 'lowImpressions' },
+    { promotionType: '推直播间', materialId: 'm4', title: '高展现低消耗', spendYuan: 999.99, impressions: 20001, bucket: 'lowSpend' },
   ];
   assert.equal(
     isolated.module.downloadQianchuan({ ...period, rows: qianchuanRows }),
     '店铺未识别-千川-2026-12-02_14-30-05.xlsx',
   );
   const qianchuanWorkbook = isolated.downloads[0].workbook;
-  assert.deepEqual(qianchuanWorkbook.SheetNames, ['千川素材']);
+  const qianchuanSheets = ['千川素材', '千川低展现', '千川低消耗'];
+  assert.deepEqual(qianchuanWorkbook.SheetNames, qianchuanSheets);
   const materials = qianchuanWorkbook.Sheets['千川素材'];
-  assert.deepEqual(JSON.parse(JSON.stringify(materials.__rows)), [
-    ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
-    ...qianchuanRows.map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions]),
-  ]);
+  const headers = ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'];
+  for (const [index, bucket] of [undefined, 'lowImpressions', 'lowSpend'].entries()) {
+    const sheet = qianchuanWorkbook.Sheets[qianchuanSheets[index]];
+    assert.deepEqual(JSON.parse(JSON.stringify(sheet.__rows)), [
+      headers,
+      ...qianchuanRows.filter((row) => row.bucket === bucket)
+        .map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions]),
+    ]);
+  }
   assert.equal(materials.B2.t, 's');
   assert.equal(materials.C2.t, 's');
   assert.equal(materials.C2.f, undefined);
@@ -853,15 +921,30 @@ test('single-page Excel downloads preserve only the original detail rows', () =>
 
 test('empty Excel exports retain detail headers without summary sheets', () => {
   const qianchuanWorkbook = workbook.module.buildQianchuanWorkbook({ rows: [] });
-  assert.deepEqual(qianchuanWorkbook.SheetNames, ['千川素材']);
-  assert.deepEqual(JSON.parse(JSON.stringify(qianchuanWorkbook.Sheets['千川素材'].__rows)), [
-    ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
-  ]);
+  assert.deepEqual(qianchuanWorkbook.SheetNames, ['千川素材', '千川低展现', '千川低消耗']);
+  for (const sheet of Object.values(qianchuanWorkbook.Sheets)) {
+    assert.deepEqual(JSON.parse(JSON.stringify(sheet.__rows)), [['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）']]);
+  }
   const compassWorkbook = workbook.module.buildCompassWorkbook({ rows: [] });
   assert.deepEqual(compassWorkbook.SheetNames, ['自营视频']);
   assert.deepEqual(JSON.parse(JSON.stringify(compassWorkbook.Sheets['自营视频'].__rows)), [
     ['标题', '观看次数'],
   ]);
+});
+
+test('automatic Excel exports retain supplemental rows and archive metadata', async () => {
+  const isolated = loadWorkbookModule({ globals: { crypto: require('node:crypto').webcrypto, TextEncoder } });
+  const snapshot = isolated.module.createSnapshot('qianchuan', {
+    ...emptySnapshot(null),
+    rows: [{ promotionType: '推商品', materialId: 'm1', title: '低展现素材', spendYuan: 1200, impressions: 200, bucket: 'lowImpressions' }],
+  });
+  await isolated.module.downloadSnapshot('qianchuan', snapshot, '测试店铺');
+  const { workbook: archived } = isolated.downloads[0];
+  assert.deepEqual(archived.SheetNames, ['千川素材', '千川低展现', '千川低消耗']);
+  assert.equal(archived.Sheets['千川素材'].__rows.length, 1);
+  assert.equal(archived.Sheets['千川低展现'].C2.v, '低展现素材');
+  assert.equal(archived.Sheets['千川低消耗'].__rows.length, 1);
+  assert.equal(JSON.parse(archived.Custprops.VideoCollectionSync).file.rowCount, 1);
 });
 
 function storageGlobals(store) {
@@ -925,7 +1008,11 @@ test('sync sends only the requested canonical snapshot to localhost without capt
   const shop = isolated.module.rememberShop('private-shop-id', '测试店铺');
   isolated.module.save('qianchuan', {
     ...emptySnapshot(shop), scope: 'private-advertiser-id',
-    rows: [{ promotionType: '推商品', materialId: 'm1', title: '视频 ww', spendYuan: 1000, impressions: 50000 }],
+    rows: [
+      { promotionType: '推商品', materialId: 'm1', title: '视频 ww', spendYuan: 1000, impressions: 50000 },
+      { promotionType: '推商品', materialId: 'm2', title: '低展现素材', spendYuan: 1200, impressions: 200, bucket: 'lowImpressions' },
+      { promotionType: '推商品', materialId: 'm3', title: '低消耗素材', spendYuan: 200, impressions: 50000, bucket: 'lowSpend' },
+    ],
   });
   const key = isolated.module.storageKeys.qianchuan;
   const stored = JSON.parse(isolated.store.get(key));
@@ -953,6 +1040,7 @@ test('sync sends only the requested canonical snapshot to localhost without capt
   assert.equal(payload.snapshots[0].startDate, '2026-11-01');
   assert.equal(payload.snapshots[0].shop.name, '测试店铺');
   assert.equal(payload.snapshots[0].rows[0].spendYuan, 1000);
+  assert.deepEqual(payload.snapshots[0].rows.map((row) => row.bucket), [undefined, 'lowImpressions', 'lowSpend']);
   assert.match(payload.snapshots[0].scope, /^v1:/);
   assert.doesNotMatch(requests[1].data, /private-|signedUrl|cookies|token/);
   assert.equal(isolated.downloads.length, 0);

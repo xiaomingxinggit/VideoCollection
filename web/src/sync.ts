@@ -22,7 +22,15 @@ export interface SyncSnapshot {
   startDate: string;
   endDate: string;
   collectedAt: string;
-  rows: { title: string; promotionType?: string; materialId?: string; spendYuan?: number; impressions?: number; watchCount?: number }[];
+  rows: {
+    title: string;
+    promotionType?: string;
+    materialId?: string;
+    spendYuan?: number;
+    impressions?: number;
+    watchCount?: number;
+    bucket?: 'lowImpressions' | 'lowSpend';
+  }[];
 }
 
 export interface ImportedFile {

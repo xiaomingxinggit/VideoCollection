@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频数据统计
 // @namespace    VideoCollection
-// @version      1.8.6
+// @version      1.8.7
 // @description  自动切换指定千川账户与抖店，逐页采集视频数据，支持 Excel 导出与本地同步。
 // @updateURL    https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
 // @downloadURL  https://raw.githubusercontent.com/xiaomingxinggit/VideoCollection/main/qianchuan-material-collector.user.js
@@ -117,7 +117,8 @@ const videoCollectionWorkbook = (() => {
     if (source === 'qianchuan') {
       return typeof row.promotionType === 'string' && typeof row.materialId === 'string'
         && typeof row.title === 'string' && Number.isFinite(row.spendYuan) && row.spendYuan >= 0
-        && Number.isSafeInteger(row.impressions) && row.impressions >= 0;
+        && Number.isSafeInteger(row.impressions) && row.impressions >= 0
+        && (row.bucket === undefined || row.bucket === 'lowImpressions' || row.bucket === 'lowSpend');
     }
     return source === 'compass' && typeof row.title === 'string'
       && Number.isSafeInteger(row.watchCount) && row.watchCount >= 0;
@@ -131,6 +132,7 @@ const videoCollectionWorkbook = (() => {
       title: row?.title,
       spendYuan: row?.spendYuan,
       impressions: row?.impressions,
+      ...(row?.bucket === undefined ? {} : { bucket: row.bucket }),
     } : {
       title: row?.title,
       watchCount: row?.watchCount,
@@ -303,24 +305,18 @@ const videoCollectionWorkbook = (() => {
   }
 
   function appendQianchuanSheets(workbook, rows) {
-    const qianchuanRows = [
-      ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
-      ...rows.map((row) => [
-        row.promotionType,
-        row.materialId,
-        row.title,
-        row.spendYuan,
-        row.impressions,
-      ]),
-    ];
-    const qianchuanSheet = XLSX.utils.aoa_to_sheet(qianchuanRows);
-    qianchuanSheet['!cols'] = [
-      { wch: 12 }, { wch: 22 }, { wch: 48 }, { wch: 16 }, { wch: 16 },
-    ];
-    qianchuanSheet['!autofilter'] = { ref: qianchuanSheet['!ref'] || 'A1:E1' };
-    setNumberFormat(qianchuanSheet, 3, rows.length, '#,##0.00');
-    setNumberFormat(qianchuanSheet, 4, rows.length, '#,##0');
-    XLSX.utils.book_append_sheet(workbook, qianchuanSheet, '千川素材');
+    for (const [name, bucket] of [['千川素材', undefined], ['千川低展现', 'lowImpressions'], ['千川低消耗', 'lowSpend']]) {
+      const detailRows = rows.filter((row) => row.bucket === bucket);
+      const sheet = XLSX.utils.aoa_to_sheet([
+        ['推广类型', '素材 ID', '素材名称', '消耗（元）', '展现（次）'],
+        ...detailRows.map((row) => [row.promotionType, row.materialId, row.title, row.spendYuan, row.impressions]),
+      ]);
+      sheet['!cols'] = [{ wch: 12 }, { wch: 22 }, { wch: 48 }, { wch: 16 }, { wch: 16 }];
+      sheet['!autofilter'] = { ref: sheet['!ref'] || 'A1:E1' };
+      setNumberFormat(sheet, 3, detailRows.length, '#,##0.00');
+      setNumberFormat(sheet, 4, detailRows.length, '#,##0');
+      XLSX.utils.book_append_sheet(workbook, sheet, name);
+    }
   }
 
   function appendCompassSheets(workbook, rows) {
@@ -2841,12 +2837,10 @@ const videoCollectionSiteNavigation = (() => {
         pages: 0,
         pageKeys: new Set(),
         matches: new Map(),
+        lowImpressions: new Map(),
+        lowSpend: new Map(),
         spendCents: 0,
         impressions: 0,
-        descending: true,
-        lastImpressions: Infinity,
-        firstBelowImpressions: null,
-        firstBelowImpressionsValue: null,
         complete: false,
       })),
     };
@@ -2884,24 +2878,6 @@ const videoCollectionSiteNavigation = (() => {
     }
   }
 
-  function checkImpressionOrder(scan, rows, impressionMetric) {
-    if (!scan.descending) return;
-    for (const [index, row] of rows.entries()) {
-      const impressions = row?.Metrics?.[impressionMetric]?.Value;
-      if (!Number.isSafeInteger(impressions) || impressions < 0 || impressions > scan.lastImpressions) {
-        scan.descending = false;
-        scan.firstBelowImpressions = null;
-        scan.firstBelowImpressionsValue = null;
-        return;
-      }
-      if (scan.firstBelowImpressions === null && impressions < minImpressions) {
-        scan.firstBelowImpressions = scan.offset + index + 1;
-        scan.firstBelowImpressionsValue = impressions;
-      }
-      scan.lastImpressions = impressions;
-    }
-  }
-
   function addPage(run, scan, page) {
     const { rows, total } = page;
     if (scan.total !== null && scan.total !== total) {
@@ -2921,28 +2897,40 @@ const videoCollectionSiteNavigation = (() => {
     }
 
     const impressionMetric = modes[scan.mode].impressionMetric;
-    checkImpressionOrder(scan, rows, impressionMetric);
     rows.forEach((row, index) => {
       const impressions = row?.Metrics?.[impressionMetric]?.Value;
-      if (!Number.isSafeInteger(impressions) || impressions < minImpressions) return;
       const spend = row?.Metrics?.[spendMetric]?.Value;
-      if (!Number.isFinite(spend) || spend < minSpend) return;
+      if (!Number.isSafeInteger(impressions) || impressions < 0 || !Number.isFinite(spend) || spend < 0) return;
+
+      let section;
+      if (spend >= minSpend && impressions >= minImpressions) section = scan.matches;
+      else if (spend > minSpend && impressions < minImpressions) section = scan.lowImpressions;
+      else if (spend < minSpend && impressions > minImpressions) section = scan.lowSpend;
+      else return;
 
       const id = ids[index];
       const key = id ? `id:${id}` : `row:${scan.offset + index}`;
-      if (scan.matches.has(key)) return;
+      const main = section === scan.matches;
+      if (scan.matches.has(key) || (!main && (scan.lowImpressions.has(key) || scan.lowSpend.has(key)))) return;
 
       const name = row.Dimensions?.material_name_v2?.Value || id || '未命名素材';
       const spendCents = Math.round(spend * 100);
-      scan.matches.set(key, { id, name, spendCents, impressions, link: videoLink(row) });
-      scan.spendCents += spendCents;
-      scan.impressions += impressions;
+      const detail = { id, name, spendCents, impressions };
+      if (main) {
+        scan.lowImpressions.delete(key);
+        scan.lowSpend.delete(key);
+        detail.link = videoLink(row);
+        scan.spendCents += spendCents;
+        scan.impressions += impressions;
+      }
+      section.set(key, detail);
     });
 
     scan.total = total;
     scan.offset += rows.length;
     if (rows.length) scan.pages++;
-    scan.complete = scan.offset === total || scan.firstBelowImpressions !== null;
+    // Low-impression rows on later pages can still meet the spend threshold.
+    scan.complete = scan.offset === total;
   }
 
   async function replayPage(template, offset, period) {
@@ -3026,10 +3014,12 @@ const videoCollectionSiteNavigation = (() => {
   }
 
   function summarize(run) {
-    const totals = { scanned: 0, matches: 0, spendCents: 0, impressions: 0 };
+    const totals = { scanned: 0, matches: 0, lowImpressions: 0, lowSpend: 0, spendCents: 0, impressions: 0 };
     for (const scan of run?.scans ?? []) {
       totals.scanned += scan.offset;
       totals.matches += scan.matches.size;
+      totals.lowImpressions += scan.lowImpressions.size;
+      totals.lowSpend += scan.lowSpend.size;
       totals.spendCents += scan.spendCents;
       totals.impressions += scan.impressions;
     }
@@ -3040,14 +3030,17 @@ const videoCollectionSiteNavigation = (() => {
     const totals = summarize(run);
     const rows = [];
     for (const scan of run.scans) {
-      for (const row of scan.matches.values()) {
-        rows.push({
-          promotionType: modes[scan.mode].label,
-          materialId: row.id,
-          title: row.name,
-          spendYuan: row.spendCents / 100,
-          impressions: row.impressions,
-        });
+      for (const [bucket, section] of [[undefined, scan.matches], ['lowImpressions', scan.lowImpressions], ['lowSpend', scan.lowSpend]]) {
+        for (const row of section.values()) {
+          rows.push({
+            promotionType: modes[scan.mode].label,
+            materialId: row.id,
+            title: row.name,
+            spendYuan: row.spendCents / 100,
+            impressions: row.impressions,
+            ...(bucket === undefined ? {} : { bucket }),
+          });
+        }
       }
     }
     return {
@@ -3093,9 +3086,6 @@ const videoCollectionSiteNavigation = (() => {
   function scanProgress(mode, template, scan) {
     const label = modes[mode].label;
     if (!scan || scan.total === null) return `${label} ${template ? '已捕获' : '待捕获'}`;
-    if (scan.firstBelowImpressions !== null) {
-      return `${label} ${scan.pages} 页 展现倒序第 ${numberFormat.format(scan.firstBelowImpressions)} 条 ${numberFormat.format(scan.firstBelowImpressionsValue)} 次，低于 ${numberFormat.format(minImpressions)} 次`;
-    }
     const pages = scan.pages + Math.ceil((scan.total - scan.offset) / batchLimit);
     return `${label} ${scan.pages} / ${pages} 页`;
   }
@@ -3114,7 +3104,7 @@ const videoCollectionSiteNavigation = (() => {
     else if (running) status = run.pauseRequested ? '正在暂停' : '正在逐页采集，请保持页面打开。';
     else if (complete) status = run.storageError || (!run.shop && currentShop()?.name
       ? '店铺信息晚于本次采集，请重新采集以在文件名中显示店铺名。'
-      : '两类素材筛选完成，可以导出 Excel。');
+      : `筛选完成，低展现 ${numberFormat.format(totals.lowImpressions)} 条，低消耗 ${numberFormat.format(totals.lowSpend)} 条。`);
     else if (run?.phase === 'paused') status = run.error || '采集已暂停，进度已保留。';
 
     const scopeNote = differentScopes.length
@@ -3148,12 +3138,12 @@ const videoCollectionSiteNavigation = (() => {
         return { key: mode, state, text: scanProgress(mode, item, scan) };
       }),
       filters: [
-        `消耗 ≥ ${numberFormat.format(minSpend)} 元`,
-        `展现 ≥ ${numberFormat.format(minImpressions)} 次`,
+        `达标消耗 ≥ ${numberFormat.format(minSpend)} 元`,
+        `达标展现 ≥ ${numberFormat.format(minImpressions)} 次`,
       ],
       kpis: [
         { label: '已采集', value: numberFormat.format(totals.scanned), unit: '条' },
-        { label: '达标素材', value: numberFormat.format(totals.matches), unit: '条', highlight: true },
+        { label: '双达标素材', value: numberFormat.format(totals.matches), unit: '条', highlight: true },
       ],
       progressPercent: complete ? 100 : (run?.scans?.length
         ? Math.min(95, Math.round((run.scans.reduce((sum, s) => sum + s.pages, 0) / Math.max(1, run.scans.reduce((sum, s) => sum + (s.total ? Math.ceil(s.total / batchLimit) : 1), 0))) * 100))
