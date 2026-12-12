@@ -20,6 +20,7 @@ let closing = false;
 async function close() {
   if (closing) return;
   closing = true;
+  await backend.closeCollector();
   await frontend.close();
   backend.close(() => process.exit(0));
 }

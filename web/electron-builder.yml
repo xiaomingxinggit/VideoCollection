@@ -24,5 +24,6 @@ win:
 nsis:
   script: desktop/portable.nsi
   differentialPackage: false
+  useZip: true
   packElevateHelper: false
   artifactName: VideoCollection-${version}-win-${arch}.exe

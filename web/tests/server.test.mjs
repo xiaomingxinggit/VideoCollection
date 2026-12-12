@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
-import { createSyncServer } from '../server/sync-server.mjs';
+import { openArchive, createSyncServer } from '../server/sync-server.mjs';
 
 function rawRequest(url, options = {}) {
   return new Promise((resolve, reject) => {
@@ -33,9 +33,9 @@ function payload() {
   ] };
 }
 
-async function fixture(t) {
+async function fixture(t, collectorOptions = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'video-sync-test-'));
-  let server;
+  let server, archive;
   const close = async () => {
     if (!server?.listening) return;
     const closed = once(server, 'close');
@@ -44,7 +44,8 @@ async function fixture(t) {
     await closed;
   };
   const start = async () => {
-    server = await createSyncServer({ dataDir });
+    archive = await openArchive(dataDir);
+    server = await createSyncServer({ dataDir, archive, collectorOptions });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = `http://127.0.0.1:${server.address().port}`;
@@ -58,10 +59,11 @@ async function fixture(t) {
     get base() { return connection.base; },
     get server() { return server; },
     async restart() { await close(); connection = await start(); },
-    async post(value = payload(), headers = {}) {
-      return fetch(`${connection.base}/api/sync/files`, {
+    save: (value = payload()) => archive.save(value),
+    async command(action, body = {}, headers = {}) {
+      return fetch(connection.base + '/api/collection/' + action, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Video-Collection-Token': connection.token, ...headers },
-        body: JSON.stringify(value),
+        body: JSON.stringify(body),
       });
     },
     async list() { return (await fetch(`${connection.base}/api/sync/files`)).json(); },
@@ -93,9 +95,7 @@ test('sync persists canonical data and downloads each Qianchuan bucket with Douy
   qianchuan.scanned = qianchuan.rows.length;
   qianchuan.rows[0] = { ...mainRow, credentials: 'not-persisted' };
   compass.rows[0].bucket = 'lowSpend';
-  const response = await app.post(body);
-  assert.equal(response.status, 200);
-  const { file } = await response.json();
+  const { file } = await app.save(body);
   assert.equal(file.source, undefined);
   assert.equal(file.shopName, '测试店铺');
   assert.equal(file.rowCount, 4);
@@ -139,9 +139,7 @@ test('each platform can sync its own shop, period and capture time and download 
   ];
   const files = [];
   for (const { snapshot, label } of cases) {
-    const response = await app.post({ schemaVersion: 1, snapshots: [snapshot] });
-    assert.equal(response.status, 200);
-    const { file } = await response.json();
+    const { file } = await app.save({ schemaVersion: 1, snapshots: [snapshot] });
     assert.equal(file.source, snapshot.source);
     assert.equal(file.shopName, snapshot.shop.name);
     assert.equal(file.startDate, snapshot.startDate);
@@ -178,42 +176,41 @@ test('independent sync updates the same source, scope and period and keeps disti
   const app = await fixture(t);
   const [snapshot] = payload().snapshots;
   const body = { schemaVersion: 1, snapshots: [snapshot] };
-  const initial = (await (await app.post(body)).json()).file;
-  assert.deepEqual((await (await app.post(body)).json()).file, initial);
+  const initial = (await app.save(body)).file;
+  assert.deepEqual((await app.save(body)).file, initial);
 
   const [replacement] = structuredClone(body.snapshots);
   replacement.collectedAt = '2026-12-02T07:00:00Z';
   replacement.rows[0].spendYuan = 2000;
-  const updated = (await (await app.post({ schemaVersion: 1, snapshots: [replacement] })).json()).file;
+  const updated = (await app.save({ schemaVersion: 1, snapshots: [replacement] })).file;
   assert.equal(updated.id, initial.id);
   assert.notEqual(updated.revision, initial.revision);
-  assert.equal((await app.post(body)).status, 409);
+  await assert.rejects(app.save(body), { status: 409 });
 
   const newPeriod = { ...replacement, startDate: '2026-11-02' };
   const newScope = { ...replacement, scope: 'v1:otheraccount' };
   for (const other of [newPeriod, newScope]) {
-    const response = await app.post({ schemaVersion: 1, snapshots: [other] });
-    assert.equal(response.status, 200);
-    assert.notEqual((await response.json()).file.id, initial.id);
+    const { file } = await app.save({ schemaVersion: 1, snapshots: [other] });
+    assert.notEqual(file.id, initial.id);
   }
   assert.equal((await app.list()).files.length, 3);
 });
 
 test('retries are idempotent, new captures replace the same pair, distinct accounts remain separate', async (t) => {
   const app = await fixture(t);
-  const initial = (await (await app.post()).json()).file;
-  const repeated = (await (await app.post()).json()).file;
+  const initial = (await app.save()).file;
+  const repeated = (await app.save()).file;
   assert.deepEqual(repeated, initial);
   const updated = payload();
   updated.snapshots[0].rows[0].spendYuan = 2000;
   updated.snapshots.forEach((item) => { item.collectedAt = '2026-12-02T07:00:00Z'; });
-  const fresh = (await (await app.post(updated)).json()).file;
+  const fresh = (await app.save(updated)).file;
   assert.equal(fresh.id, initial.id);
   assert.notEqual(fresh.revision, initial.revision);
   assert.equal((await app.list()).files.length, 1);
-  assert.equal((await app.post()).status, 409);
+  await assert.rejects(app.save(), { status: 409 });
   updated.snapshots[0].scope = 'v1:secondaccount';
-  assert.equal((await app.post(updated)).status, 200);
+  await app.save(updated);
   assert.equal((await app.list()).files.length, 2);
   assert.equal((await readdir(app.dataDir)).filter((name) => name.endsWith('.json')).length, 2);
 });
@@ -236,7 +233,7 @@ test('invalid periods, mismatched shops, stale pairs and invalid metrics are rej
   for (const change of changes) {
     const body = payload();
     change(body);
-    assert.equal((await app.post(body)).status, 400);
+    await assert.rejects(app.save(body), { status: 400 });
   }
   assert.equal((await app.list()).files.length, 0);
 });
@@ -247,7 +244,7 @@ test('independent sync rejects invalid sources and metrics', async (t) => {
   qianchuan.rows[0].spendYuan = -1;
   compass.rows[0].watchCount = 2.5;
   for (const snapshots of [[], [{ ...qianchuan, source: 'unsupported' }], [qianchuan], [compass]]) {
-    assert.equal((await app.post({ schemaVersion: 1, snapshots })).status, 400);
+    await assert.rejects(app.save({ schemaVersion: 1, snapshots }), { status: 400 });
   }
   assert.equal((await app.list()).files.length, 0);
 });
@@ -256,9 +253,7 @@ test('completed empty captures remain valid', async (t) => {
   const app = await fixture(t);
   const body = payload();
   body.snapshots.forEach((snapshot) => { snapshot.rows = []; snapshot.scanned = 0; });
-  const response = await app.post(body);
-  assert.equal(response.status, 200);
-  const { file } = await response.json();
+  const { file } = await app.save(body);
   assert.equal(file.rowCount, 0);
   const download = await fetch(`${app.base}/api/sync/files/${file.id}/download`);
   const workbook = XLSX.read(await download.arrayBuffer());
@@ -270,18 +265,27 @@ test('completed empty captures remain valid', async (t) => {
 
 test('token, request origin and host checks guard local data and responses have no CORS grant', async (t) => {
   const app = await fixture(t);
-  assert.equal((await app.post(payload(), { 'X-Video-Collection-Token': '' })).status, 401);
-  assert.equal((await app.post(payload(), { Origin: 'https://untrusted.example' })).status, 403);
+  assert.equal((await app.command('start', {}, { 'X-Video-Collection-Token': '' })).status, 401);
+  assert.equal((await app.command('start', {}, { Origin: 'https://untrusted.example' })).status, 403);
   assert.equal(await rawRequest(`${app.base}/api/sync/files`, { headers: { Host: 'attacker.example' } }), 403);
   const blocked = await fetch(`${app.base}/api/sync/connection`, { headers: { Origin: 'https://untrusted.example' } });
   assert.equal(blocked.status, 403);
-  const allowed = await fetch(`${app.base}/api/sync/connection`, { headers: { Origin: 'https://qianchuan.jinritemai.com' } });
-  assert.equal(allowed.status, 200);
-  assert.equal(allowed.headers.get('access-control-allow-origin'), null);
-  assert.equal((await fetch(`${app.base}/api/sync/files`, { method: 'OPTIONS', headers: { Origin: 'https://qianchuan.jinritemai.com' } })).status, 404);
-  const { token } = await allowed.json();
-  assert.equal(await rawRequest(`${app.base}/api/sync/files`, { method: 'POST', headers: {
-    'Content-Type': 'application/json', 'Content-Length': String(31 * 1024 * 1024), 'X-Video-Collection-Token': token,
+  for (const origin of ['https://qianchuan.jinritemai.com', 'https://compass.jinritemai.com']) {
+    for (const endpoint of ['sync/connection', 'collection', 'sync/files']) {
+      assert.equal((await fetch(app.base + '/api/' + endpoint, { headers: { Origin: origin } })).status, 403);
+    }
+    assert.equal((await app.command('test', {}, { Origin: origin })).status, 403);
+  }
+  const local = await fetch(app.base + '/api/sync/connection');
+  assert.equal(local.headers.get('access-control-allow-origin'), null);
+  const { token } = await local.json();
+  const oldPost = await fetch(app.base + '/api/sync/files', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Video-Collection-Token': token },
+    body: JSON.stringify(payload()),
+  });
+  assert.equal(oldPost.status, 404);
+  assert.equal(await rawRequest(app.base + '/api/collection/start', { method: 'POST', headers: {
+    'Content-Type': 'application/json', 'Content-Length': '65536', 'X-Video-Collection-Token': token,
   } }), 413);
 });
 
@@ -289,7 +293,7 @@ test('clearing removes only tracked records, persists after restart and allows s
   const app = await fixture(t);
   const files = [];
   for (const snapshot of payload().snapshots) {
-    files.push((await (await app.post({ schemaVersion: 1, snapshots: [snapshot] })).json()).file);
+    files.push((await app.save({ schemaVersion: 1, snapshots: [snapshot] })).file);
   }
   const unknownRecord = `${'f'.repeat(64)}.json`;
   await writeFile(join(app.dataDir, 'notes.json'), 'keep notes');
@@ -314,14 +318,14 @@ test('clearing removes only tracked records, persists after restart and allows s
   await unlink(join(app.dataDir, unknownRecord));
   await app.restart();
   assert.deepEqual((await app.list()).files, []);
-  assert.equal((await app.post()).status, 200);
+  await app.save();
   assert.equal((await app.list()).files.length, 1);
   assert.deepEqual(await (await app.clear()).json(), { cleared: 1 });
 });
 
 test('clearing requires the connection token and a local request origin', async (t) => {
   const app = await fixture(t);
-  const { file } = await (await app.post()).json();
+  const { file } = await app.save();
   for (const token of ['', 'invalid', '0'.repeat(64)]) {
     assert.equal((await app.clear({ 'X-Video-Collection-Token': token })).status, 401);
   }
@@ -339,10 +343,10 @@ test('clearing requires the connection token and a local request origin', async 
 
 test('failed deletion reports an error and keeps remaining records consistent for retry', async (t) => {
   const app = await fixture(t);
-  const first = (await (await app.post()).json()).file;
+  const first = (await app.save()).file;
   const other = payload();
   other.snapshots[0].scope = 'v1:other';
-  const second = (await (await app.post(other)).json()).file;
+  const second = (await app.save(other)).file;
   const target = join(app.dataDir, `${second.id}.json`);
   const original = await readFile(target);
   await unlink(target);
@@ -361,7 +365,7 @@ test('failed deletion reports an error and keeps remaining records consistent fo
   await writeFile(target, original);
   assert.deepEqual(await (await app.clear()).json(), { cleared: 1 });
   assert.deepEqual((await app.list()).files, []);
-  assert.equal((await app.post()).status, 200);
+  await app.save();
 });
 
 test('clearing and syncing share the same write queue in both directions', async (t) => {
@@ -389,29 +393,69 @@ test('clearing and syncing share the same write queue in both directions', async
   }
 
   const writing = delayOperation('writeFile');
-  const post = app.post();
+  const post = app.save();
   await writing.reached;
   const deleteReceived = once(app.server, 'request');
   const clear = app.clear();
   await deleteReceived;
   writing.release();
-  assert.equal((await post).status, 200);
+  await post;
   assert.deepEqual(await (await clear).json(), { cleared: 1 });
   assert.deepEqual((await app.list()).files, []);
 
-  assert.equal((await app.post()).status, 200);
+  await app.save();
   const deleting = delayOperation('unlink');
   const nextClear = app.clear();
   await deleting.reached;
-  const postReceived = once(app.server, 'request');
-  const nextPost = app.post();
-  const [incoming] = await postReceived;
-  await once(incoming, 'end');
-  await new Promise(resolve => setImmediate(resolve));
+  const nextPost = app.save();
   deleting.release();
   assert.deepEqual(await (await nextClear).json(), { cleared: 1 });
-  assert.equal((await nextPost).status, 200);
+  await nextPost;
   assert.equal((await app.list()).files.length, 1);
   await app.restart();
   assert.equal((await app.list()).files.length, 1);
+});
+
+test('client starts collection through HTTP, retains completed Excel files and isolates connection settings', async t => {
+  const release = Promise.withResolvers();
+  const app = await fixture(t, {
+    connect: async () => ({ page: {}, async close() {}, async enter() {} }),
+    async collectTarget({ onIdentity, target, period }) {
+      await onIdentity({ name: target, accountId: 'private-account', shopId: 'private-shop' });
+      await release.promise;
+      return { ...payload().snapshots[0], ...period };
+    },
+  });
+  const state = async () => (await fetch(app.base + '/api/collection')).json();
+  assert.equal((await state()).settings.profile, 'Default');
+  assert.equal((await app.command('settings', { profile: '../other' })).status, 400);
+  assert.equal((await app.command('settings', { profile: 'Profile 2' })).status, 200);
+  assert.deepEqual((await state()).settings, { profile: 'Profile 2', hasToken: false });
+  assert.equal((await app.command('test')).status, 200);
+  const selection = (await state()).targets.qianchuan[0];
+  const start = await app.command('start', {
+    source: 'qianchuan', selection, period: { startDate: '2026-11-01', endDate: '2026-11-30' },
+  });
+  assert.equal(start.status, 200);
+  assert.equal((await app.clear()).status, 409);
+  release.resolve();
+  for (let i = 0; i < 200 && (await state()).active; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  const job = (await state()).jobs.qianchuan;
+  assert.equal(job.phase, 'complete');
+  const [file] = (await app.list()).files;
+  assert.equal(file.id, job.completed[0].fileId);
+  assert.equal(file.accountName, selection);
+  const zip = await fetch(app.base + '/api/collection/qianchuan/' + job.id + '/download');
+  assert.equal(zip.status, 200);
+  const { unzipSync } = await import('fflate');
+  const entries = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+  assert.equal(Object.keys(entries).length, 1);
+  const workbook = XLSX.read(Object.values(entries)[0]);
+  assert.equal(JSON.parse(workbook.Custprops.VideoCollectionSync).file.id, file.id);
+  await app.restart();
+  assert.equal((await state()).jobs.qianchuan.phase, 'complete');
+  assert.equal((await state()).settings.profile, 'Profile 2');
+  assert.equal((await app.clear()).status, 200);
+  assert.deepEqual((await state()).jobs, {});
+  assert.equal((await state()).settings.profile, 'Profile 2');
 });

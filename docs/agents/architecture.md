@@ -1,88 +1,46 @@
-# Architecture and Data Boundaries
+# 架构与数据边界
 
-Read before changing the userscript, dependencies, request capture/replay,
-storage, or exports. Start with the repository's [AGENTS.md](../../AGENTS.md).
+修改采集、依赖、请求、存储或导出前先读 [AGENTS.md](../../AGENTS.md)。运行与升级步骤见 [Web 和桌面版说明](../../web/README.md)。
 
-## Project Structure
+## 客户端主动采集
 
-`qianchuan-material-collector.user.js` is the standalone Tampermonkey entry
-point for Qianchuan material analysis and DouDian Compass self-video. Keep each
-site integration in its own IIFE so hooks and state remain isolated. Tests
-live in `tests/`. Root-level HAR captures and exports must stay out of Git.
+Web 和 Electron 复用 `web/src/` 的 React + TypeScript 客户端与 [Node 服务](../../web/server/sync-server.mjs)。客户端默认选择「全部采集」，一次提交统计期间，先完成千川 4 个推广账户，再完成罗盘 3 家店铺的自营视频明细。两阶段共用一次 Playwright 扩展配对和一个 Chrome 会话。服务通过任务页主动发起同源请求，逐目标核验和归档。旧版油猴推送入口已移除。
 
-The panels use pinned Vue 3, Element Plus, and SheetJS CDN resources declared
-in the userscript metadata. Inject framework CSS only into each Shadow DOM;
-never style the host commerce pages globally. Cross-page export snapshots use
-Tampermonkey storage keys; store final rows and minimal shop metadata (a hashed
-shop key and its verified name), never request credentials. Qianchuan's account
-info response supplies the shop name; Compass resolves it only after its own
-shop ID matches. Bind shop metadata to each collection so switching shops does
-not rename previously collected data.
+| 入口 | 职责 |
+| --- | --- |
+| [dev.mjs](../../web/scripts/dev.mjs)、[main.mjs](../../web/desktop/main.mjs) | Vite 开发页使用端口 `5173` 并代理 `/api`。构建后的 Web 和桌面应用由 `127.0.0.1:4177` 提供页面和本地接口。退出时中止活动任务并关闭服务。 |
+| [settings.mjs](../../web/server/collector/settings.mjs)、[connection.mjs](../../web/server/collector/connection.mjs) | 使用 `playwright-core` 连接默认 Chrome 的扩展，无需填写或创建配置目录。允许手动配对或用 Windows 当前用户的 DPAPI 保存扩展密钥。仅管理任务打开的标签页。 |
+| [tasks.mjs](../../web/server/collector/tasks.mjs) | 控制操作互斥、账户队列、日期、进度、暂停与恢复。同一时间只允许一个采集、测试连接或设置写入操作。 |
+| [entry.mjs](../../web/server/collector/entry.mjs)、[platforms.mjs](../../web/server/collector/platforms.mjs) | 进入目标站点、选择账户、核验身份、监听报表请求、在任务页内查询。 |
+| [reports.mjs](../../web/server/collector/reports.mjs) | 校验请求模板，按指定期间分页和过滤，生成完整单来源快照。 |
+| [sync-server.mjs](../../web/server/sync-server.mjs) | 校验本机接口、持久化归档、列出文件、提供 XLSX 和批量 ZIP 下载。 |
 
-The independent calculator lives in `web/` and uses React, TypeScript, and
-Vite. Its Node HTTP service (`web/server/sync-server.mjs`) listens only on
-`127.0.0.1:4177`; `npm run dev` starts it alongside Vite on port 5173. The
-production entry is `npm run build` followed by `npm run server` in `web/`.
-Keep the userscript's existing Vue/Element Plus panels separate from this app.
+## 队列与恢复
 
-Each panel calls `videoCollectionWorkbook.syncSource(source)` through
-`syncFiles`. Sync sends the current source's completed snapshot with final rows,
-hashed source/shop identities, verified names, collection time and reporting dates.
-The server validates each snapshot, strips unrelated fields, requires a connection
-token, and checks Host/Origin without granting commerce pages browser CORS access.
-Never include captured request headers, cookies, signatures, or URLs.
+- 「全部采集」按千川、罗盘的顺序执行 7 个目标，整批沿用启动时确定的北京时间起止日期。客户端以 `jobs.all.completed` 展示已完成目标，每项用 `source` 区分真实来源 `qianchuan` 或 `compass`。同一家店的千川素材和罗盘自营视频各自归档，`all` 仅标识任务范围。
+- 「千川素材」「罗盘自营视频」可分别补采全部、当前或指定目标。三种任务独立保存进度，共用操作锁，任意时刻只运行一个任务、连接一个 Chrome 会话。
+- 暂停、失败或服务重启后，从首个未完成目标继续。若千川 4 个账户均已归档，恢复时直接连接罗盘，跳过千川入口和已归档的罗盘店铺。重置只清除当前任务的进度，保留文件列表中的归档。
 
-Sync records are atomically persisted in the ignored `web/.sync-data/`
-directory. Platform, source identity and reporting period define a record.
-Retries are idempotent and newer captures update it. `VIDEO_COLLECTION_DATA_DIR` overrides
-the directory for isolated synthetic verification. The calculator's Sync Files
-dialog lets users choose records for one period; receiving a record does not
-automatically add it to the current calculation. Ordinary local uploads stay
-in browser memory.
+## 站点与断连
 
-Downloaded sync workbooks retain the original detail sheet for each source and include
-`Custprops.VideoCollectionSync` with source identities and reporting dates.
-Preserve this metadata when changing downloads or imports so a downloaded
-file and its sync record do not double-count the same source. Filename times
-are generation times and must not substitute for reporting dates.
+1. **千川**　从抖店顶部唯一可见的「巨量千川」入口打开弹窗，校验来源。只在任务控制的千川顶层文档中拦截 iframe 写入的精确地址 `bytedance://dispatch_message/`。覆盖 `src` 赋值与 `setAttribute`，同时处理当前文档和后续导航。带参数、其他路径、其他站点和嵌套文档不受影响。
+2. **恢复**　扩展断连可能导致 Playwright 报告页面关闭。每次恢复最多等待约 2.5 秒，只接受同一浏览器上下文中新出现、同源且携带原任务文档随机标记的页面对象。每个千川目标最多尝试两次恢复，重新核验身份后再采集。不能按网址接管用户已有标签页。
+3. **身份**　千川交叉检查页头、广告主、账户接口与店铺，保留带 `-6` 后缀的独立账户。罗盘交叉检查页头、`get_account_info` 与 `unify_track` 的店铺身份。切换目标按名称精确匹配，身份不明或发生变化时暂停。恢复任务时检查已绑定的身份摘要。
+4. **请求**　导航前监听主框架，限定来源、方法、路径、身份和列表类型。缺少启动身份请求时可从当前文档的资源记录补查允许的身份接口。每个目标重新取得有效模板，主动请求只带允许的请求头，使用同源凭据，拒绝重定向。每次查询前后核对页头，归档前再核验身份。
 
-## Automatic Account Collection
+千川需完成推直播间和推商品两类视频素材，按对应展现指标降序扫描全部页，保留符合消耗或展现条件的补充明细。罗盘按 `watch_cnt` 降序查询，只保留观看次数超过 20,000 的视频，只有降序有效时才能提前结束。缺少关键指标、分页不完整、总量变化或账户不符时不能归档。阈值与工作表见[输入与计算](../../web/README.md#输入与计算)。
 
-`videoCollectionAutomation` runs a separate exact-name allowlist for each platform.
-`videoCollectionSiteNavigation` uses the observed account/shop menus and returns to
-the collection page after a full navigation. On other matched pages it only resumes
-an already active, owned queue; it does not install collection hooks there.
+## 接口与存储
 
-Each run freezes the reporting dates. Session ownership and a document lease prevent
-duplicate tabs from advancing the same queue. Verify identity before and after each
-collection, archive the complete canonical snapshot, and only then advance. A failed
-or stopped collection must not advance, including a response that arrives after Stop.
-The `video-collection:automation:<source>:v1` state stores progress and final snapshots,
-never raw account IDs, captured requests or credentials.
+本机服务检查 Host 和 Origin，禁止为外部站点开放跨域读取。采集命令与清除缓存需要本机服务签发的临时连接令牌。Chrome 扩展密钥只用于配对，客户端只显示是否已保存密钥。仅向客户端展示经过审核的错误信息，避免原始浏览器异常包含敏感链接。
 
-When Compass misses its initial identity request, the queue may replay one current-page
-GET observed in Performance entries for the exact same-origin `unify_track` or
-`get_account_info` endpoint. Keep that URL only in memory. Reuse sequence and shop-ID
-validation, reject a changed page header, clear the old list template, and recapture
-the list after identity succeeds. Missing entries or a failed check pause the queue.
+| 数据 | 保存规则 |
+| --- | --- |
+| 数据目录 | Web 默认 `web/.sync-data/`，桌面默认 `%APPDATA%\VideoCollection\sync-data`。`VIDEO_COLLECTION_DATA_DIR` 可覆盖目录，用于隔离验证。 |
+| `settings/playwright.json` | 原子写入配对设置及可选 DPAPI 密文。清除采集缓存仍保留设置。 |
+| `job-all.json` | 默认任务的固定期间、当前身份摘要和已完成目标的来源及文件引用。整批 ZIP 按已完成目标提取两平台的 XLSX。 |
+| `job-qianchuan.json`、`job-compass.json` | 分别保存千川素材和罗盘自营视频单平台任务的期间、身份摘要和已完成文件引用。 |
+| 归档 JSON | 按平台、来源标识与统计期间确定唯一记录。先校验完整快照，再原子替换文件，再推进队列。相同版本幂等，较新采集可更新旧记录。取消后迟到的响应不得写入。 |
+| 下载与计算 | 单份 XLSX 和 ZIP 内的 XLSX 保留 `Custprops.VideoCollectionSync`、原始明细及统计期间。文件名时间为北京时间的归档时间。保留历史来源键和合并文件兼容性，防止下载再导入时重复计数。 |
 
-Automatic collection does not require the local service. The user can sync all archived
-results later using `syncSnapshot(source, snapshot)`, which freezes each payload rather
-than reading the latest single-page storage slot. Batch Excel downloads preserve the
-same source/period identity metadata used by the calculator's duplicate detection.
-
-The automatic-collection card can clear the current platform's cached queue, frozen
-period and archived results after confirmation. Stop collection and wait for pending
-collection/sync/export operations before clearing. Keep the session owner identity,
-the other platform's queue, ordinary snapshots and already synced files. Clearing
-must not stop manual collection, report success on storage failure, or let a stale
-async result restore the deleted queue. Batch sync/export checks the queue job ID
-between items so another tab's reset stops the remaining batch.
-
-## Request Safety
-
-Preserve captured request fields unless the feature explicitly requires
-changing them; never log cookies, signatures, tokens, or full signed URLs.
-
-Use the request-replay, scan-boundary, and export checks in
-[Validation](validation.md) when changing these paths.
+原始账户 ID、请求模板、请求头、Cookie、签名和带参数的请求链接只在任务内临时使用，不写入归档、进度、日志或错误提示。配对密钥不得以明文保存。归档不会自动加入计算，本地上传的 Excel 只在客户端解析。清除缓存会删除三种任务的进度和两平台归档，验证删除操作时使用隔离目录和合成数据。

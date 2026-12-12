@@ -28,10 +28,10 @@ if (!app.requestSingleInstanceLock()) {
     if (!server?.listening) return;
     event.preventDefault();
     closing = true;
-    server.close(() => {
+    void server.closeCollector().then(() => server.close(() => {
       serverClosed = true;
       app.quit();
-    });
+    }));
   });
 
   app.whenReady().then(async () => {

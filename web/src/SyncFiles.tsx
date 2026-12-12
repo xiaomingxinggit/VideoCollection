@@ -138,12 +138,12 @@ export function SyncFiles({ remote, uploads, onImport, onBusy }: {
     </div>
     <div className="modal-body sync-body">
       {!files.length && !remote.error && <div className="sync-empty" role="status">
-        <p>{remote.loading ? '正在读取文件…' : '还没有同步文件'}</p>
-        {!remote.loading && <span>采集完成后，在油猴面板点击“同步”。</span>}
+        <p>{remote.loading ? '正在读取文件…' : '还没有采集文件'}</p>
+        {!remote.loading && <span>在“数据采集”中选择平台和日期，完成后文件会出现在这里。</span>}
       </div>}
       {files.length > 0 && <ul className="sync-file-list" aria-label="本期间的同步文件">{files.map(file => {
         const upload = uploads.find(item => item.id === `sync:${file.id}`);
-        const shopName = (file.shopName || '店铺未识别').replaceAll('\u00b7', ' ');
+        const shopName = (file.accountName || file.shopName || '店铺未识别').replaceAll('\u00b7', ' ');
         const fileName = file.name.replaceAll('\u00b7', ' ');
         const source = syncSourceLabel(file.source);
         return <li key={file.id} className={isSelected(file) ? 'is-selected' : ''}>
@@ -157,7 +157,7 @@ export function SyncFiles({ remote, uploads, onImport, onBusy }: {
               </span>
               <span className="sync-file-meta">
                 <span>{file.rowCount.toLocaleString('zh-CN')} 条明细</span>
-                <time dateTime={file.receivedAt}>同步于 {syncTime.format(new Date(file.receivedAt))}</time>
+                <time dateTime={file.receivedAt}>保存于 {syncTime.format(new Date(file.receivedAt))}</time>
               </span>
             </span>
           </label>

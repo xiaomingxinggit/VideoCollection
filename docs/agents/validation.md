@@ -1,100 +1,47 @@
-# Validation
+# 验证指南
 
-Read before choosing checks or verifying script behavior, UI, or exports.
-Start with the repository's [AGENTS.md](../../AGENTS.md).
+先读 [AGENTS.md](../../AGENTS.md) 和[架构与数据边界](architecture.md)。操作入口见[客户端说明](../../web/README.md)。报告中分开列出自动化测试、模拟站点、真实站点和打包版实测，注明未执行的检查。
 
-## Local Checks
+## 自动化检查
 
-Run these commands from the repository root:
+在仓库根目录使用 Node.js 22.18 或更新版本。首次安装或锁文件变化后执行 `npm ci --prefix web`。
 
-- `node --check qianchuan-material-collector.user.js` checks JavaScript syntax.
-- `node --test tests/userscript.test.cjs` verifies replay parameters, response
-  parsing, boundaries, dates, draggable UI geometry, and CSV/XLSX output.
-- `node --test tests/automation.test.cjs` verifies exact account matching,
-  navigation recovery, frozen dates, archival, stopping, ownership and offline sync.
-- `node --test tests/userscript-ui-dates.test.cjs` verifies restored queue dates
-  select the correct period preset without changing the reporting dates.
-- `node --test tests/userscript-ui-clear.test.cjs` verifies automatic cache clearing,
-  confirmation, cancellation and busy/error UI states.
-- `git diff --check` detects whitespace errors before staging.
-- `git status --short --branch` confirms the branch and intended changes.
+| 命令 | 覆盖范围 |
+| --- | --- |
+| `npm test --prefix web` | 连接与设置、千川入口保护、身份与请求、分页与过滤、跨平台队列与恢复、本地 HTTP 服务、持久化、XLSX 和 ZIP 下载及计算去重。Windows 可实测 DPAPI。 |
+| `npm run test:e2e --prefix web` | 先构建，再运行 `web/tests/*.e2e.mjs`，使用已安装的无头 Chrome 和模拟站点。检查页面交互与实际请求参数，无需真实账户。 |
+| `npm run build --prefix web` | TypeScript 检查与 Vite 生产构建。 |
+| `git diff --check`、`git status --short --branch` | 确认空白、分支与文件范围，排除导出、账户数据、配置密钥和 HAR。 |
 
-For calculator or sync-service changes, run `npm test` and `npm run build`
-from `web/`. Server tests exercise real HTTP requests and temporary storage;
-they do not exercise Tampermonkey permissions or the real commerce pages.
+构建或模拟站点成功只能证明相应环境中的行为。扩展配对、线上登录、实际站点结构、真实数据完整性和打包后的运行环境须另行验证。
 
-## Browser Verification
+## 隔离联调
 
-For automatic collection, update the installed userscript and reload both pages.
-Start each platform's queue for one chosen period. Verify all four Qianchuan accounts
-and three Compass shops, return navigation, both Qianchuan promotion types, and one
-archived result per target. Stop mid-run and reload: completed results and the chosen
-dates must remain. Resume and verify the batch's sync/export includes every archived
-account, including the separate Qianchuan account with the `-6` suffix. Missing targets,
-expired login and failed requests must pause visibly without advancing.
+在新的 PowerShell 窗口中从仓库根目录运行以下命令。测试结束后关闭该窗口，避免正式运行时沿用测试目录。
 
-In each platform's automatic-collection card, verify Clear Automation Cache for
-paused zero-result and completed queues. Cancel must preserve the queue; confirm
-must reset progress and remove the archived results across reloads. Check that a new
-run starts at the first target, the other platform and ordinary snapshots remain,
-active operations disable clearing, storage failures stay visible, and keyboard
-Escape cancels confirmation and restores focus. Use synthetic queues for deletion
-checks so real archived results are not removed during verification.
+```powershell
+$env:VIDEO_COLLECTION_DATA_DIR = Join-Path $env:TEMP ("video-collection-" + [guid]::NewGuid())
+npm run dev --prefix web
+```
 
-For browser verification, install the script and reload each target page. On
-Qianchuan, capture both promotion types and verify both filters. On Compass,
-query Video Details once and confirm replay changes only dates, page number,
-and descending `watch_cnt` sorting. A value at or below 20,000 ends a valid
-descending scan; its CSV contains only `标题` and `观看次数`.
+1. 打开[开发页面](http://127.0.0.1:5173)。验证「数据采集」「文件列表」「上传文件」「配置中心」的键盘操作、Escape 关闭、焦点恢复、长名称与空状态。检查明暗主题、窄屏布局、增强对比度和减少透明度。
+2. 用合成数据验证「全部采集」为默认选项。点击一次「开始采集」，确认仅建立一次 Chrome 会话，按顺序处理千川 4 个账户和罗盘 3 家店铺。检查 `job-all.json` 和 `jobs.all.completed`，前 4 项的 `source` 为 `qianchuan`，后 3 项为 `compass`。每个目标先归档再推进进度，统计期间相同。
+3. 在千川未完成时暂停，确认迟到结果不写入，点击「继续」后从原目标重采。再模拟罗盘第 2 家店失败并重启服务，继续后应保留前 5 项及原日期，只连接罗盘，依次采集第 2、3 家店。关闭采集弹窗后任务仍应继续。
+4. 单独启动「千川素材」或「罗盘自营视频」补采，验证当前、指定和平台全部目标。检查「全部采集」与单平台任务不能同时运行，连接测试和设置写入也须互斥。
+5. 确认「重置任务」保留其他任务进度和既有归档。只在合成数据目录中测试「清除缓存」，取消应保留数据，确认后三种任务进度与两平台归档均被删除，连接设置仍保留。检查错误提示和重启后状态。
+6. 测试本机接口拒绝错误 Host、外站 Origin 和无有效连接令牌的写操作。确认旧版外部推送无法写入。不得记录密钥、原始请求、签名链接、账户标识或未脱敏报表。
 
-Check both `SUN` and `Dark` themes at desktop and narrow widths. Theme changes,
-panel dragging, and date controls must not alter request-capture behavior.
+## 真实 Chrome 验收
 
-Verify each Sync button becomes enabled after its own snapshot is complete.
-The shared `syncFiles` callback calls `syncSource(source)` to send the current
-page's snapshot. Verify that the other page's status, shop, dates and collection
-time do not affect this action, and that a new collection only clears its own
-snapshot. Single-page Excel remains independently downloadable.
+1. 旧油猴中尚未同步的数据需先导出，再禁用脚本并刷新相关页面。按[首次连接 Chrome](../../web/README.md#首次连接-chrome)在默认 Chrome 中配对，无需填写或创建配置目录。确认手动授权或可选 Token 自动配对可用，连接测试不会修改用户已打开的标签页。
+2. 默认「全部采集」应只需点击一次「开始采集」。核对千川 4 个账户按序采集，带 `-6` 后缀的账户与同店主体分开统计。随后自动转入罗盘的 3 家店铺，无需再次配对或点击开始。每个目标完整采集后归档一份结果。
+3. 确认千川从抖店顶部进入，推直播间和推商品分别按所选日期采集。对照[工作表条件](../../web/README.md#输入与计算)检查三类素材，特别检查后续分页中高消耗、低展现的素材。罗盘核对自营视频明细、日期、降序和 20,000 次边界。
+4. 核对本月、上月和自选日期。观察暂停、继续和重启后的统计期间。登录失效、缺少目标、身份冲突或请求失败时，任务应显示原因并停在未完成目标。千川已全部完成时，继续只进入罗盘。另选单平台核验指定账户或店铺的补采。
+5. 千川异常断连时，记录脱敏后的阶段、相对时间和任务状态。区分扩展断连、页面导航、接口超时及任务结束后的主动清理。用自动化测试复核精确协议拦截和同文档恢复，实机未出现断连时不要声称已复现或排除根因。
 
-Report which checks ran and their results. State when browser verification
-was not performed; do not present automated tests as browser evidence.
+## 文件与桌面版
 
-For shop identification, verify Qianchuan account-info responses through both
-fetch and XHR, and Compass's `unify_track` XHR response. Confirm the panel uses
-the verified shop name, late responses cannot overwrite a new account, and
-Compass resolves names only by the matching shop ID. Local single-page and
-combined Excel filenames use `店铺名称-来源-YYYY-MM-DD_HH-mm-ss.xlsx`, with source `千川`,
-`抖店`, or `抖店+千川`. Use the collection's shop name (`店铺未识别` when unknown)
-and the current download time in `Asia/Shanghai`, not the collection period;
-known different shops cannot be combined. Check long names at narrow widths in
-both themes. Excel exports retain only the original detail sheets.
-Synced downloads reuse their stored filename, whose time is the server's
-received time in `Asia/Shanghai`; that time is also not the reporting period.
-
-## Sync Verification
-
-Start `npm run dev` in `web/`, install the current userscript, and reload both
-target pages. Check manager permission for `GM_xmlhttpRequest` to
-`127.0.0.1`, then send a completed snapshot from each page independently using Sync. Confirm in-progress,
-success, disconnected-service, timeout, and retry feedback without changing
-the collection state. Do not record the connection token or request secrets.
-
-In the calculator, open Sync Files from the header. Verify the shop, actual
-reporting period, source rows, and received time; selecting files from the
-same period adds them to the existing result table. Different periods must
-not mix. Repeated sync of the same capture must not increase totals; a newer
-capture updates that source, and shared source snapshots count once across
-selected records. Refresh/restart must retain the backend records without
-silently restoring or adding them to the current calculation.
-
-Download a synced XLSX and upload it through the manual dialog. Check
-`Custprops.VideoCollectionSync` survives the download and the source is not
-counted twice alongside its sync record. Keep plain local Excel uploads
-working; files without reporting-period metadata require user confirmation
-when mixed with a known sync period. Check keyboard selection, visible focus,
-Escape, focus restoration, empty/error states, and the existing glass
-accessibility fallbacks at desktop and narrow widths.
-
-Use `VIDEO_COLLECTION_DATA_DIR` for isolated synthetic end-to-end checks.
-Distinguish these checks from live Tampermonkey verification in reports;
-neither synthetic browser tests nor unit tests establish real-site success.
+- 检查「文件列表」中的账户、店铺、实际期间、明细条数和归档时间。较新结果应更新同一来源，刷新或重启后保留归档，计算表不会自动加入新文件。不同统计期间不能混算。
+- 下载单份 XLSX 和「下载本批」ZIP。默认任务全部完成后应能解压得到 7 份工作簿，未完成时只包含已归档的目标。先下载再补采同一来源和期间，确认原批次下载不会混入更新后的文件。检查 `Custprops.VideoCollectionSync`、三张千川明细和罗盘「自营视频」。下载后再上传应识别同一来源。普通无期间 Excel 与已知期间混用须确认，旧版合并文件仍可读取。
+- Windows 打包验收先关闭占用 `4177` 的服务，运行 `npm run package:win --prefix web` 后启动 `web/release/` 中新生成的 EXE。验证实际桌面入口的连接、采集、上传、下载、退出清理和重启恢复。使用隔离目录，记录是否实际连接扩展及线上站点。
+- 对比启动速度时使用相同的合成归档和隔离的 Electron 用户目录。计时从启动 EXE 到点击「数据采集」后「全部采集」可见。分别记录首次解包、复用缓存时多次重启的中位数和目录版耗时。不要删除用户的运行缓存。

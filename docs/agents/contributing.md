@@ -1,23 +1,15 @@
-# Coding and Delivery Conventions
+# 代码与交付约定
 
-Read before editing repository files or preparing a commit, pull request,
-or release. Start with the repository's [AGENTS.md](../../AGENTS.md).
+编辑仓库文件或准备提交、拉取请求和发布前，先读 [AGENTS.md](../../AGENTS.md)。涉及采集、存储和导出时参阅[架构与数据边界](architecture.md)。
 
-## Coding Style and UI Copy
+## 代码与界面
 
-Use two-space indentation, single-quoted JavaScript strings, semicolons, and
-descriptive camelCase names. Keep userscript metadata at the top.
+- JavaScript 与 TypeScript 使用两空格缩进、单引号、分号和含义明确的 camelCase 名称。客户端沿用 React + TypeScript，Node 服务使用 ESM，Web 与 Electron 共享采集实现。
+- 界面沿用现有字体、字号、配色、按钮和布局。相邻短标签、数值及状态之间使用一个普通空格。修改已有页面时，将用于分隔的中点（U+00B7）替换为一个普通空格。只保留帮助理解、导航或操作的文案与标记。
+- 仅使用合成测试数据。不要提交 HAR、导出、配对密钥、账户数据、浏览器配置、采集归档或任务文件。日志、截图和错误提示不得包含 Cookie、签名、令牌或完整签名链接。
 
-Separate adjacent short UI labels, values, and statuses with one ordinary
-space. When editing an existing page, replace middle dots (U+00B7) used as
-separators with one ordinary space. Follow the project's existing conventions
-for fonts, sizes, colors, buttons, and layout. Keep only copy and markers that
-help users understand information, navigate, or take action.
+## 检查与交付
 
-## Commits and Pull Requests
+按[验证指南](validation.md)运行相关检查，说明哪些经过模拟站点验证，哪些经过真实 Chrome、线上账户或打包版实测。依赖或版本发生变化时保持 `web/package.json`、`web/package-lock.json` 和 [运行说明](../../web/README.md) 一致，桌面交付需检查打包结果包含服务运行所需的生产依赖。
 
-Use a short imperative subject, such as `Add self-video collection`. Pull
-requests should explain the behavior change, list checks run, link relevant
-issues, and include screenshots for visible panel changes. Never commit HARs,
-exports, account data, or credentials. Increase userscript `@version` for every
-published behavior change.
+提交、推送和发布按任务授权执行。提交标题使用简短祈使句，如 `Add self-video collection`。拉取请求说明行为变化、已运行的检查及关联问题，界面变化附脱敏截图。

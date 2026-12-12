@@ -1,5 +1,8 @@
 !include "common.nsh"
 
+; Validate the embedded archive with SHA-512 when extracting. A cache hit
+; runs the published copy without reading the entire unused archive again.
+CRCCheck off
 WindowIcon Off
 AutoCloseWindow True
 RequestExecutionLevel user
@@ -59,15 +62,28 @@ Section
   !ifdef COMPRESS
     SetCompress off
   !endif
-  File /oname=$PLUGINSDIR\app.7z "${APP_64}"
+  File /oname=$PLUGINSDIR\app.${COMPRESSION_METHOD} "${APP_64}"
   !ifdef COMPRESS
     SetCompress "${COMPRESS}"
   !endif
   IfErrors extraction_failed
-  Nsis7z::Extract "$PLUGINSDIR\app.7z"
-  IfErrors extraction_failed
+  ${StdUtils.HashFile} $0 "SHA2-512" "$PLUGINSDIR\app.${COMPRESSION_METHOD}"
+  StrCmp $0 "${APP_64_HASH}" 0 checksum_failed
+  !ifdef ZIP_COMPRESSION
+    nsisunz::Unzip "$PLUGINSDIR\app.zip" "$INSTDIR"
+    Pop $0
+    StrCmp $0 "success" 0 extraction_failed
+  !else
+    Nsis7z::Extract "$PLUGINSDIR\app.7z"
+    IfErrors extraction_failed
+  !endif
   Call checkRuntime
   IfErrors extraction_failed extraction_complete
+
+  checksum_failed:
+    MessageBox MB_OK|MB_ICONSTOP "程序包校验失败。请重新获取完整的 EXE 后重试。"
+    SetErrorLevel 1
+    Goto cleanup
 
   extraction_failed:
     MessageBox MB_OK|MB_ICONSTOP "程序解包不完整。请检查临时目录的可用空间后重试。"

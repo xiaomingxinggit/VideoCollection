@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
-import { compute, detectMarker, parseUpload } from '../src/domain.ts';
-import { calculationSources, combineImports, syncImport, syncedWorkbook } from '../src/sync.ts';
+import { compute, detectMarker } from '../src/domain.ts';
+import { calculationSources, combineImports, syncImport } from '../src/sync.ts';
+import { parseUpload, syncedWorkbook } from '../src/workbook.ts';
 
 function record(id = 'pair1', scope = 'v1:account1', cost = 1500, day = '2026-12-01T08:00:00Z') {
   const file = { id, name: '测试店铺-抖店+千川-2026-12-01_16-00-00.xlsx', shopName: '测试店铺', startDate: '2026-11-01', endDate: '2026-11-30', receivedAt: day, rowCount: 2, revision: `${cost}` };
@@ -147,7 +148,7 @@ test('single-source sync and XLSX re-import share identity with the matching sou
     const buffer = singleSourceDownload(file, provenance, sheetName, example.cells);
     const imported = syncedWorkbook(buffer, parseUpload(buffer, file.name));
     assert.deepEqual(imported, original);
-    assert.equal(imported.sourceLabel, `油猴同步 ${label}`);
+    assert.equal(imported.sourceLabel, `本地采集 ${label}`);
     const sources = calculationSources(combineImports([record(), original], [imported]));
     assert.equal(sources.length, 2);
     const [video] = compute(sources, { douyinDuplicate: 'max' }).videos;

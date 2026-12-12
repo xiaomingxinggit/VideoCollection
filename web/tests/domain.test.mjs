@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as XLSX from 'xlsx';
-import { compute, DEFAULT_EDITOR_MAPPINGS, detectMarker, getEditorMapping, IMPRESSION_BANDS, parseUpload, parseWorkbook, SPEND_BANDS } from '../src/domain.ts';
+import { compute, DEFAULT_EDITOR_MAPPINGS, detectMarker, getEditorMapping, IMPRESSION_BANDS, SPEND_BANDS } from '../src/domain.ts';
+import { parseUpload, parseWorkbook } from '../src/workbook.ts';
 
 function workbook(sheets) {
   const book = XLSX.utils.book_new();

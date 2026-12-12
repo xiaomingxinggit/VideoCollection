@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { buildSpendBands, compute, DEFAULT_EDITOR_MAPPINGS, DEFAULT_SPEND_THRESHOLDS, getEditorMapping, parseUpload, SPEND_BANDS, IMPRESSION_BANDS, type Platform } from './domain';
-import { calculationSources, combineImports, syncedWorkbook, type ImportedFile } from './sync';
+import { buildSpendBands, compute, DEFAULT_EDITOR_MAPPINGS, DEFAULT_SPEND_THRESHOLDS, getEditorMapping, SPEND_BANDS, IMPRESSION_BANDS, type Platform } from './domain';
+import { calculationSources, combineImports, type ImportedFile } from './sync';
 import { SyncFiles, useSyncFiles } from './SyncFiles';
+import { CollectionPanel } from './CollectionPanel';
 import { CalculatorSettings } from './CalculatorSettings';
 import { loadCalculatorConfig, type CalculatorConfig } from './calculatorConfig';
 import { mountGlass } from './glass';
@@ -18,7 +19,7 @@ const defaultCalculatorConfig: CalculatorConfig = {
   spendTargets: SPEND_BANDS.map(band => band.target),
   spendThresholds: [...DEFAULT_SPEND_THRESHOLDS],
 };
-const modalLabels = { upload: '上传文件', rules: '计算规则', sync: '文件列表', clear: '清除缓存', settings: '配置中心' };
+const modalLabels = { collect: '数据采集', upload: '上传文件', rules: '计算规则', sync: '文件列表', clear: '清除缓存', settings: '配置中心' };
 
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, React.ReactNode> = {
@@ -165,6 +166,7 @@ function App() {
         const digest = await crypto.subtle.digest('SHA-256', buffer);
         const id = Array.from(new Uint8Array(digest), item => item.toString(16).padStart(2, '0')).join('');
         if ([...uploads, ...accepted].some(item => item.id === id)) throw new Error('文件内容已导入，请勿重复导入');
+        const { parseUpload, syncedWorkbook } = await import('./workbook');
         const parsed = parseUpload(buffer, file.name);
         const synced = syncedWorkbook(buffer, parsed);
         if (synced && [...uploads, ...accepted].some(item => item.id === synced.id && item.revision === synced.revision)) throw new Error('这份同步文件已加入计算，请勿重复导入');
@@ -231,6 +233,7 @@ function App() {
         <button className="icon-button has-badge" aria-label="文件列表" title={remote.items.length > 0 ? `文件列表 (${remote.items.length})` : '文件列表'} disabled={busy || syncBusy} onClick={() => { setModal('sync'); void remote.refresh(); }}><Icon name="folder" size={18}/>{remote.items.length > 0 && <span className="icon-badge">{remote.items.length}</span>}</button>
         <span className="divider-v" aria-hidden="true"/>
         <button className="button secondary" onClick={() => setModal('rules')}>计算规则</button>
+        <button className="button secondary" aria-label="数据采集" aria-haspopup="dialog" onClick={() => setModal('collect')}><Icon name="video" size={17}/>数据采集</button>
         <button className="button primary" disabled={syncBusy} onClick={() => setModal('upload')}><Icon name="upload" size={17}/>上传文件</button>
       </div>
     </header>
@@ -308,7 +311,8 @@ function App() {
         </div>
         <button className="icon-button" aria-label="关闭弹层" disabled={clearingCache} onClick={() => setModal(null)}><Icon name="close"/></button>
       </div>
-      {modal === 'settings' ? <CalculatorSettings config={config} defaults={defaultCalculatorConfig} onCancel={() => setModal(null)} onSave={next => {
+      {modal === 'collect' ? <CollectionPanel onFiles={() => { setModal('sync'); void remote.refresh(); }}/> :
+        modal === 'settings' ? <CalculatorSettings config={config} defaults={defaultCalculatorConfig} onCancel={() => setModal(null)} onSave={next => {
         setConfig(next);
         setStatus('配置已保存，统计结果已更新');
         setModal(null);
@@ -323,8 +327,8 @@ function App() {
         {errors.length > 0 && <div className="error-message" role="alert">{errors.map(error => <p key={error}>{displayText(error)}</p>)}</div>}
         {!!uploads.length && <><div className="file-list-header"><h3>已导入 {uploads.length} 个文件</h3><button className="button ghost destructive" disabled={busy} onClick={reset}>清空</button></div><div className="file-list" aria-label="已上传文件">{uploads.map(upload => <div className="file-row" key={upload.id}><Icon name="file"/><div className="file-info"><p className="file-name" title={displayText(upload.name)}>{displayText(upload.name)}</p><p className="file-meta">{displayText(upload.sourceLabel)} / {upload.sources.reduce((sum, source) => sum + source.rows.length, 0)} 条明细</p></div><button className="icon-button" disabled={busy} aria-label={`移除 ${displayText(upload.name)}`} onClick={() => { setUploads(uploads.filter(item => item.id !== upload.id)); setStatus('文件已移除，结果已更新'); }}><Icon name="close" size={16}/></button></div>)}</div></>}
       </> : modal === 'clear' ? <>
-        <p>将清除全部同步文件和当前导入数据，并重置计算结果。</p>
-        <p>原始 Excel 和油猴采集数据会保留，可以重新导入或同步。</p>
+        <p>将清除全部采集文件、任务进度和当前导入数据，并重置计算结果。</p>
+        <p>原始 Excel、已下载文件和 Chrome 连接设置会保留。</p>
         {clearError && <div className="error-message" role="alert">{displayText(clearError)}</div>}
       </> : <div className="rule-cards">
         <section className="rule-card">

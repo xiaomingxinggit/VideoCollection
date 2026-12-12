@@ -1,6 +1,6 @@
 {
   "name": "video-performance-prototype",
-  "version": "0.1.7",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,9 +11,12 @@
     "test": "node --test tests/*.test.mjs",
     "desktop": "npm run build && electron .",
     "package:win": "npm run build && electron-builder --win nsis --x64",
-    "package:dir": "npm run build && electron-builder --win --dir"
+    "package:dir": "npm run build && electron-builder --win --dir",
+    "test:e2e": "npm run build && node --test tests/*.e2e.mjs"
   },
   "dependencies": {
+    "fflate": "0.8.2",
+    "playwright-core": "1.66.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
@@ -27,5 +30,5 @@
     "vite": "^7.2.0"
   },
   "main": "desktop/main.mjs",
-  "description": "视频条数计算与本地油猴数据同步"
+  "description": "视频条数计算与千川、罗盘主动采集"
 }

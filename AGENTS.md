@@ -17,13 +17,13 @@
 
 ## VideoCollection 项目适配
 
-本仓库现有入口是独立油猴脚本，使用 Vue 3、Element Plus、SheetJS CDN 与 Shadow DOM。维护千川、罗盘及其共享面板时，先读取本项目专属指南，沿用现有技术栈与 Vue 挂载生命周期。共享 skill 的 React 默认方案只适用于明确选用 React 的新入口；同步配置或日常维护不自动触发技术栈迁移。
+本仓库的 Web 和 Electron 客户端共用 `web/` 下的 React、TypeScript、Node 本机服务与 SheetJS。千川和罗盘由客户端发起任务，通过 Playwright 扩展连接已登录的 Chrome。维护采集逻辑时遵循各站身份校验、任务页隔离和归档边界。
 
 配置与技能保存在本仓库。修改用户级 Codex 配置、全局指令或全局技能须有明确的相应任务。不要提交 HAR、导出、账户数据或凭证；不要记录 cookies、签名、token 或完整签名 URL。
 
 | 本项目任务 | 按需读取 |
 | --- | --- |
-| 修改脚本、依赖、请求捕获/回放、存储或导出 | [架构与数据边界](docs/agents/architecture.md) |
-| 选择检查、验证脚本行为、界面或导出 | [验证指南](docs/agents/validation.md) |
+| 修改采集、依赖、请求、存储或导出 | [架构与数据边界](docs/agents/architecture.md) |
+| 选择检查、验证采集行为、界面或导出 | [验证指南](docs/agents/validation.md) |
 | 编辑仓库文件、准备提交或发布 | [代码与交付约定](docs/agents/contributing.md) |
-| 开发现有面板的布局、控件、主题或交互 | [VideoCollection 前端适配](.agents/skills/videocollection-frontend/SKILL.md)；共享的 Apple 交互、材质与 HIG 验收由该入口按阶段调用 |
+| 开发现有客户端的布局、控件、主题或交互 | [界面设计与 HIG 验收](.agents/skills/project-ui/SKILL.md) 和 [Web 与桌面适配](.agents/skills/project-ui/references/web-desktop.md) |

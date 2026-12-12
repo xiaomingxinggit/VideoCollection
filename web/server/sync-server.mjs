@@ -1,3 +1,8 @@
+import { createCollector } from './collector/tasks.mjs';
+import { BrowserSettings } from './collector/settings.mjs';
+import { connect } from './collector/connection.mjs';
+import { collectTarget } from './collector/platforms.mjs';
+import { CollectorError } from './collector/errors.mjs';
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -5,7 +10,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const maxBodyBytes = 30 * 1024 * 1024;
+const maxBodyBytes = 8192;
 const sourceLabels = { qianchuan: '千川', compass: '抖店' };
 const sourceNames = Object.keys(sourceLabels);
 const qianchuanSheets = [
@@ -14,7 +19,7 @@ const qianchuanSheets = [
   ['千川低消耗', 'lowSpend'],
 ];
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = (message, status = 400) => Object.assign(new Error(message), { status });
+const fail = (message, status) => new CollectorError(message, status);
 const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
   && new Date(`${value}T00:00:00Z`).toJSON()?.slice(0, 10) === value;
 const validKey = (value) => typeof value === 'string' && /^v1:[a-z0-9]{1,64}$/.test(value);
@@ -24,7 +29,7 @@ const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
 export function normalizePayload(value) {
   if (value?.schemaVersion !== 1 || !Array.isArray(value.snapshots)
     || value.snapshots.length < 1 || value.snapshots.length > 2) {
-    throw fail('同步数据格式无效，请更新油猴脚本后重试。');
+    throw fail('采集数据格式无效，请重新采集。');
   }
   const sources = value.snapshots.length === 1 ? [value.snapshots[0]?.source] : sourceNames;
   const snapshots = sources.map((source) => {
@@ -127,23 +132,20 @@ async function workbookBytes({ file, snapshots }) {
 
 async function readJson(request) {
   if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] || '')) {
-    throw fail('同步请求需要 JSON 数据。', 415);
+    throw fail('采集请求需要 JSON 数据。', 415);
   }
   let bytes = 0;
   const chunks = [];
   for await (const chunk of request) {
     bytes += chunk.length;
-    if (bytes > maxBodyBytes) throw fail('同步数据超过 30 MB，请缩小采集期间。', 413);
+    if (bytes > maxBodyBytes) throw fail('请求内容过大。', 413);
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw fail('同步数据不是有效的 JSON。'); }
+  catch { throw fail('请求内容不是有效的 JSON。'); }
 }
 
-export async function createSyncServer({
-  dataDir = process.env.VIDEO_COLLECTION_DATA_DIR ? resolve(process.env.VIDEO_COLLECTION_DATA_DIR) : join(webRoot, '.sync-data'),
-  distDir = join(webRoot, 'dist'),
-} = {}) {
+export async function openArchive(dataDir) {
   await mkdir(dataDir, { recursive: true });
   const records = new Map();
   for (const name of await readdir(dataDir)) {
@@ -153,13 +155,9 @@ export async function createSyncServer({
     record.snapshots = normalizePayload({ schemaVersion: 1, snapshots: record.snapshots });
     records.set(record.file.id, record);
   }
-  const token = randomBytes(32).toString('hex');
   let writes = Promise.resolve();
-  const json = (response, status, value) => {
-    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-    response.end(JSON.stringify(value));
-  };
-  async function store(snapshots) {
+  async function store(snapshots, signal, accountName) {
+    signal?.throwIfAborted();
     const id = hash(snapshots.map(({ source, scope, startDate, endDate }) => ({ source, scope, startDate, endDate })));
     const revision = hash(snapshots);
     const previous = records.get(id);
@@ -181,11 +179,18 @@ export async function createSyncServer({
       endDate: first.endDate, receivedAt, rowCount: snapshots.reduce((sum, item) => sum + item.rows.length, 0), revision,
     };
     if (source) file.source = source;
+    if (source && validText(accountName, 256) && accountName) file.accountName = accountName;
     const record = { file, snapshots };
     const target = join(dataDir, `${id}.json`);
     const temporary = join(dataDir, `${id}.tmp`);
-    await writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
-    await rename(temporary, target);
+    try {
+      await writeFile(temporary, JSON.stringify(record), { mode: 0o600, signal });
+      signal?.throwIfAborted();
+      await rename(temporary, target);
+    } catch (error) {
+      await unlink(temporary).catch(() => {});
+      throw error;
+    }
     records.set(id, record);
     return record;
   }
@@ -199,6 +204,43 @@ export async function createSyncServer({
     }
     return cleared;
   }
+  function enqueue(action) {
+    const pending = writes.then(action);
+    writes = pending.catch(() => {});
+    return pending;
+  }
+  return {
+    records,
+    save: (payload, signal, accountName) => enqueue(() => store(normalizePayload(payload), signal, accountName)),
+    clear: () => enqueue(clearRecords),
+  };
+}
+
+export async function createSyncServer({
+  dataDir = process.env.VIDEO_COLLECTION_DATA_DIR ? resolve(process.env.VIDEO_COLLECTION_DATA_DIR) : join(webRoot, '.sync-data'),
+  distDir = join(webRoot, 'dist'),
+  collectorOptions = {},
+  archive,
+} = {}) {
+  await mkdir(dataDir, { recursive: true });
+  // The home page can render while the first file-list request restores history.
+  // Share one restore across readers and writers, and allow retry after a repair.
+  function getArchive() {
+    archive ??= openArchive(dataDir).catch(() => {
+      archive = undefined;
+      throw fail('读取本地归档失败，请检查数据目录和归档文件后重试。', 500);
+    });
+    return archive;
+  }
+  const collector = await createCollector({
+    dataDir, settings: new BrowserSettings(join(dataDir, 'settings')), connect, collectTarget,
+    ...collectorOptions, save: async (...args) => (await getArchive()).save(...args),
+  });
+  const token = randomBytes(32).toString('hex');
+  const json = (response, status, value) => {
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify(value));
+  };
   const server = createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -206,35 +248,55 @@ export async function createSyncServer({
       const port = server.address()?.port;
       if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(request.headers.host)) throw fail('不允许的访问地址。', 403);
       const origin = request.headers.origin;
-      const trustedOrigins = ['https://qianchuan.jinritemai.com', 'https://compass.jinritemai.com'];
       const localOrigins = [port, 5173, 5174, 4173].flatMap((value) => [`http://127.0.0.1:${value}`, `http://localhost:${value}`]);
-      if (origin && ![...trustedOrigins, ...localOrigins].includes(origin)) throw fail('不允许的请求来源。', 403);
+      if (origin && !localOrigins.includes(origin)) throw fail('不允许的请求来源。', 403);
       const url = new URL(request.url, `http://127.0.0.1:${port}`);
       const path = url.pathname;
       if (request.method === 'GET' && path === '/api/sync/connection') return json(response, 200, { token });
-      if (['POST', 'DELETE'].includes(request.method) && path === '/api/sync/files') {
+      if (request.method === 'GET' && path === '/api/collection') return json(response, 200, await collector.view());
+      const batch = /^\/api\/collection\/(all|qianchuan|compass)\/([a-f0-9-]+)\/download$/.exec(path);
+      if (request.method === 'GET' && batch) {
+        const job = (await collector.view()).jobs[batch[1]];
+        if (!job || job.id !== batch[2] || !job.completed.length) throw fail('任务已变化，请刷新后再下载。', 404);
+        const { records } = await getArchive();
+        const items = job.completed.map(item => {
+          const record = records.get(item.fileId);
+          if (record?.file.revision !== item.revision) throw fail('文件已更新，请从文件列表下载。', 409);
+          return record;
+        });
+        const entries = {};
+        for (const [index, record] of items.entries()) {
+          entries[(index + 1) + '-' + record.file.name] = await workbookBytes(record);
+        }
+        const { zipSync } = await import('fflate');
+        response.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': 'attachment; filename="' + job.source + '-' + job.period.startDate + '_' + job.period.endDate + '.zip"',
+        });
+        return response.end(zipSync(entries, { level: 0 }));
+      }
+      const command = /^\/api\/collection\/(settings|test|start|pause|resume|reset)$/.exec(path);
+      if ((request.method === 'POST' && command) || (request.method === 'DELETE' && path === '/api/sync/files')) {
         const supplied = request.headers['x-video-collection-token'];
         if (typeof supplied !== 'string' || !/^[a-f0-9]{64}$/.test(supplied)
           || !timingSafeEqual(Buffer.from(supplied), Buffer.from(token))) throw fail('同步连接已失效，请重试。', 401);
         if (request.method === 'DELETE') {
-          if (origin && !localOrigins.includes(origin)) throw fail('不允许的请求来源。', 403);
-          const pending = writes.then(clearRecords);
-          writes = pending.catch(() => {});
-          return json(response, 200, { cleared: await pending });
+          const { clear } = await getArchive();
+          return json(response, 200, { cleared: await collector.clear(clear) });
         }
-        if (Number(request.headers['content-length']) > maxBodyBytes) throw fail('同步数据超过 30 MB，请缩小采集期间。', 413);
-        const snapshots = normalizePayload(await readJson(request));
-        const pending = writes.then(() => store(snapshots));
-        writes = pending.catch(() => {});
-        const record = await pending;
-        return json(response, 200, { file: record.file });
+        if (Number(request.headers['content-length']) > maxBodyBytes) throw fail('请求内容过大。', 413);
+        const body = await readJson(request);
+        if (['start', 'resume', 'reset'].includes(command[1])) await getArchive();
+        return json(response, 200, await collector.command(command[1], body));
       }
       if (request.method === 'GET' && path === '/api/sync/files') {
+        const { records } = await getArchive();
         return json(response, 200, { files: [...records.values()].map(({ file }) => file)
           .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt) || a.id.localeCompare(b.id)) });
       }
       const detail = /^\/api\/sync\/files\/([a-f0-9]{64})(\/download)?$/.exec(path);
       if (request.method === 'GET' && detail) {
+        const { records } = await getArchive();
         const record = records.get(detail[1]);
         if (!record) throw fail('同步文件不存在，请刷新列表。', 404);
         if (!detail[2]) return json(response, 200, record);
@@ -259,9 +321,12 @@ export async function createSyncServer({
       response.writeHead(200, { 'Content-Type': types[extname(filePath)] || 'application/octet-stream' });
       return response.end(request.method === 'HEAD' ? undefined : bytes);
     } catch (error) {
-      json(response, error.status || 500, { error: error.status ? error.message : '本地同步服务处理失败，请重试。' });
+      const known = error instanceof CollectorError;
+      json(response, known ? error.status : 500, { error: known ? error.message : '本地服务处理失败，请重试。' });
     }
   });
+  server.closeCollector = collector.close;
+  server.once('close', () => { void collector.close(); });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   return server;
@@ -273,5 +338,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     console.error(error.code === 'EADDRINUSE' ? '同步服务端口 4177 已被占用。' : '同步服务启动失败。');
     process.exitCode = 1;
   });
+  const close = async () => { await server.closeCollector(); server.close(); };
+  process.once('SIGINT', close);
+  process.once('SIGTERM', close);
   server.listen(4177, '127.0.0.1', () => console.log('同步服务 http://127.0.0.1:4177'));
 }
