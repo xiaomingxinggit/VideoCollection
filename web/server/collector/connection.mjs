@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { enterFromDoudian, guardDispatch, prepareReportPage, reportOrigin } from './entry.mjs';
+import { enterFromDoudian, installReportScripts, prepareReportPage, reportOrigin } from './entry.mjs';
 import { CollectorError } from './errors.mjs';
 import { chromeProfile } from './settings.mjs';
 
@@ -54,7 +54,7 @@ export async function trackTaskPage(page) {
         for (const candidate of candidates) {
           if (candidate === previous || !await interruptible(matches(candidate), deadline)) continue;
           // Another detach can invalidate this handle while the extension is reattaching.
-          const prepared = await interruptible(candidate.addInitScript(guardDispatch, marker).then(() => true, () => false), deadline);
+          const prepared = await interruptible(installReportScripts(candidate, marker).then(() => true, () => false), deadline);
           if (!prepared) continue;
           if (await interruptible(matches(candidate), deadline)) return candidate;
         }

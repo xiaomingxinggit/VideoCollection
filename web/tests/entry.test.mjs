@@ -18,7 +18,7 @@ function documentAt(url, nested = false) {
   const context = vm.createContext({ window, top: nested ? {} : window, location: new URL(url), HTMLIFrameElement: Frame });
   return {
     navigations, frame: new Frame(),
-    install: (fn, id) => vm.runInContext('(' + fn + ')(' + JSON.stringify(id) + ')', context),
+    install: (fn, id) => fn === guardDispatch && vm.runInContext('(' + fn + ')(' + JSON.stringify(id) + ')', context),
   };
 }
 
@@ -64,6 +64,7 @@ function doudian() {
     hover: async () => steps.push('hover'), click: async () => steps.push('click'),
   };
   const page = {
+    addInitScript: async () => {},
     goto: async url => steps.push(url),
     url: () => home,
     getByText: (text, options) => {

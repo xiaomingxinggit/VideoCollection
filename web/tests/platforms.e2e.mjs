@@ -1,6 +1,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
+import { enterFromDoudian, prepareReportPage } from '../server/collector/entry.mjs';
 import { collectTarget } from '../server/collector/platforms.mjs';
 
 const period = { startDate: '2026-04-03', endDate: '2026-04-09' };
@@ -23,6 +24,82 @@ async function site(t, handler) {
   });
   return page;
 }
+
+const layerStyle = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.45)';
+const notice = `<div class="aurora-qc-modal" role="dialog" aria-modal="true">
+  <div class="aurora-qc-modal-container">
+    <h3>低效计划清理通知</h3><button aria-label="关闭">×</button><button>去删除</button>
+  </div>
+</div>`;
+
+test('移除抖店入口和千川任务页的通知及遮罩，延迟出现、切换页面后仍然生效，不点击通知按钮', async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const clicks = [];
+  await context.exposeFunction('recordAction', label => clicks.push(label));
+  await context.route('**/*', route => {
+    const { origin } = new URL(route.request().url());
+    const body = origin === 'https://fxg.jinritemai.com' ? `
+      <a target="_blank" href="${qianchuan}/home">巨量千川</a>
+      <div id="arrival" style="${layerStyle}" onclick="recordAction('抖店')">
+        <section class="ws-arrival-modal" role="dialog" aria-modal="true">
+          <div class="ws-arrival-modal-content">
+            <h3>商品信息不一致请在7天内修改</h3><button aria-label="关闭弹窗">×</button>
+            <button>查看详情</button><button>知道了</button>
+          </div>
+        </section>
+      </div>` : `
+      <button id="switch" onclick="this.textContent='已切换'">切换</button>
+      <div id="portal" onclick="recordAction('千川')">
+        <div class="aurora-qc-modal-mask" style="${layerStyle}"></div>
+        <div class="aurora-qc-modal-wrap" style="${layerStyle}">${notice}</div>
+      </div>`;
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html>' + body });
+  });
+  const shop = await context.newPage();
+  const page = await enterFromDoudian(shop, new AbortController().signal, () => {});
+  assert.equal(await shop.locator('#arrival').count(), 0);
+  await page.waitForLoadState('domcontentloaded');
+  await prepareReportPage(page, 'sample');
+  const check = async () => {
+    await page.locator('#switch').click({ timeout: 2000 });
+    assert.equal(await page.locator('#switch').textContent(), '已切换');
+    assert.equal(await page.locator('.aurora-qc-modal,.aurora-qc-modal-mask,.aurora-qc-modal-wrap').count(), 0);
+  };
+  await check();
+  await page.goto(qianchuan + '/dataV3/roi2-material-analysis');
+  await check();
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), notice);
+  await page.locator('.aurora-qc-modal').waitFor({ state: 'detached', timeout: 2000 });
+  assert.deepEqual(clicks, []);
+});
+
+test('相同组件的确认框、人工验证、无关遮罩、子框架和其他站点均保留', async t => {
+  const page = await site(t, () => `<!doctype html>
+    <main id="app"><div id="unrelated" style="${layerStyle}"></div>
+      ${notice.replace('低效计划清理通知', '确认删除计划？')}
+      ${notice.replace('<h3>低效计划清理通知</h3>', '<h3>确认操作？</h3><p>低效计划清理通知</p>')}
+      ${notice.replace('<h3>', '<div id="captcha_container">人工验证</div><h3>')}
+      ${notice.replace('<h3>', '<input name="amount"><h3>')}
+      <iframe srcdoc='${notice}'></iframe>
+    </main>`);
+  await page.goto(qianchuan + '/home');
+  await prepareReportPage(page, 'sample');
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), notice);
+  await page.locator('body > .aurora-qc-modal').waitFor({ state: 'detached', timeout: 2000 });
+  assert.equal(await page.locator('#app [role="dialog"]').count(), 4);
+  assert.equal(await page.locator('#unrelated').count(), 1);
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html),
+    `<div hidden id="later" style="${layerStyle}">${notice}</div>`);
+  assert.equal(await page.locator('#later [role="dialog"]').count(), 1);
+  await page.locator('#later').evaluate(node => { node.hidden = false; });
+  await page.locator('#later').waitFor({ state: 'detached', timeout: 2000 });
+  await page.reload();
+  assert.equal(await page.frameLocator('iframe').locator('[role="dialog"]').count(), 1);
+  await page.goto(compass + '/shop/video/self');
+  await page.evaluate(html => document.body.insertAdjacentHTML('beforeend', html), notice);
+  assert.equal(await page.locator('body > .aurora-qc-modal').count(), 1);
+});
 
 function materialPage(id, name, { silentLive = false, requestDelay = 0 } = {}) {
   return `<!doctype html>

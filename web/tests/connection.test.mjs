@@ -67,7 +67,7 @@ function trackedPage() {
     url: () => report + '/home',
     context: () => context,
     isClosed: () => false,
-    addInitScript: async (_, marker) => { tab.marker = marker; },
+    addInitScript: async (_, marker) => { if (marker) tab.marker = marker; },
     evaluate: async () => {},
   };
   return { tab, context };
@@ -90,7 +90,7 @@ test('a new page must have the original document marker and origin before it can
   } });
   const replacement = {
     ...existing, evaluate: async () => tab.marker,
-    addInitScript: async (_, id) => { replacement.installed = id; },
+    addInitScript: async (_, id) => { if (id) replacement.installed = id; },
   };
   context.emit('page', replacement);
   assert.equal(await tracker.recover(tab, new AbortController().signal), replacement);
