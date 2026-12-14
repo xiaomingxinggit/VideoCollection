@@ -8,7 +8,7 @@ import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { createSyncServer } from '../server/sync-server.mjs';
 
-test('client resumes after reload, preserves archives on reset and loads Excel only for local uploads', async t => {
+test('client configures Chrome separately, resumes collection after reload, preserves archives on reset and loads Excel only for local uploads', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'collection-ui-'));
   const entered = Promise.withResolvers();
   let attempts = 0;
@@ -50,17 +50,57 @@ test('client resumes after reload, preserves archives on reset and loads Excel o
   assert.equal(await button('本月').isDisabled(), true);
   assert.equal(await button('上月').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.getByLabel('开始日期').inputValue(), '2026-12-01');
+  for (const platform of ['全部采集', '千川素材', '罗盘自营视频']) {
+    await button(platform).click();
+    assert.equal(await page.getByText(/Chrome 连接|手动配对|自动配对/).count(), 0);
+    assert.equal(await page.getByLabel(/扩展 Token/).count(), 0);
+  }
+  // Reopen the shared dialog before Chrome delivers the previous close event.
+  await page.getByRole('dialog').evaluate(dialog => {
+    const closed = new Promise(resolve => dialog.addEventListener('close', () => resolve(), { once: true }));
+    dialog.requestClose();
+    document.querySelector('button[aria-label="系统设置"]').click();
+    return closed;
+  });
+  await page.getByRole('dialog', { name: '系统设置' }).waitFor();
+  await button('Chrome 连接').click();
+  const extension = page.getByRole('link', { name: '安装 Playwright 扩展', exact: true });
+  const storeUrl = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
+  assert.equal(await extension.getAttribute('href'), storeUrl);
+  assert.equal(await extension.getAttribute('target'), '_blank');
+  assert.ok(await extension.evaluate(link => link.relList.contains('noopener') && link.relList.contains('noreferrer')));
+  const tokenField = page.getByLabel('扩展 Token（选填）');
+  assert.equal(await tokenField.getAttribute('type'), 'password');
+  assert.equal(await page.getByLabel('Chrome 配置目录').inputValue(), 'Default');
+  await page.getByLabel('Chrome 配置目录').fill('Default ');
+  assert.equal(await button('测试连接').isDisabled(), true);
+  await button('考核目标').click();
+  await button('Chrome 连接').click();
+  assert.equal(await page.getByLabel('Chrome 配置目录').inputValue(), 'Default ');
+  await button('保存设置').click();
+  await page.getByText('连接设置已保存。').waitFor();
+  if (process.platform === 'win32') {
+    await tokenField.fill('test_'.repeat(8));
+    await button('保存设置').click();
+    await page.getByText('自动配对', { exact: true }).waitFor();
+    assert.equal(await tokenField.inputValue(), '');
+    await page.keyboard.press('Escape');
+    await button('系统设置').click();
+    await button('Chrome 连接').click();
+    await page.getByLabel('清除已保存的 Token').check();
+    assert.equal(await tokenField.isDisabled(), true);
+    await button('保存设置').click();
+    await page.getByText('手动配对', { exact: true }).waitFor();
+  }
+  await button('测试连接').click();
+  await page.getByText('扩展连接成功。').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await button('系统设置').evaluate(el => el === document.activeElement));
+  await button('数据采集').click();
   await button('罗盘自营视频').click();
   await page.getByLabel('采集范围').selectOption('current');
   await page.getByLabel('开始日期').fill('2026-01-01');
   await page.getByLabel('结束日期').fill('2026-01-31');
-  await page.getByText('Chrome 连接设置', { exact: true }).click();
-  assert.equal(await page.getByLabel('Chrome 配置目录').inputValue(), 'Default');
-  await page.getByLabel('Chrome 配置目录').fill('Default ');
-  assert.equal(await button('开始采集').isDisabled(), true);
-  await button('保存设置').click();
-  await button('测试连接').click();
-  await page.getByText('扩展连接成功。').waitFor();
   await button('开始采集').click();
   await Promise.race([entered.promise, wait(5000, null, { ref: false }).then(() => assert.fail('未进入采集'))]);
   await page.keyboard.press('Escape');

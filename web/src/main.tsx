@@ -19,7 +19,7 @@ const defaultCalculatorConfig: CalculatorConfig = {
   spendTargets: SPEND_BANDS.map(band => band.target),
   spendThresholds: [...DEFAULT_SPEND_THRESHOLDS],
 };
-const modalLabels = { collect: '数据采集', upload: '上传文件', rules: '计算规则', sync: '文件列表', clear: '清除缓存', settings: '配置中心' };
+const modalLabels = { collect: '数据采集', upload: '上传文件', rules: '计算规则', sync: '文件列表', clear: '清除缓存', settings: '系统设置' };
 
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
   const paths: Record<string, React.ReactNode> = {
@@ -229,7 +229,7 @@ function App() {
       <div className="toolbar-actions">
         <button className="icon-button theme-toggle" aria-label="夜间模式" title={theme === 'dark' ? '切换为日间模式' : '切换为夜间模式'} aria-pressed={theme === 'dark'} onClick={toggleTheme}><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={18}/></button>
         <button className="icon-button destructive" aria-label="清除缓存" title="清除缓存" disabled={busy || syncBusy || clearingCache} onClick={() => { setClearError(''); setModal('clear'); }}><Icon name="trash" size={18}/></button>
-        <button className="icon-button" aria-label="配置中心" title="配置中心" aria-haspopup="dialog" onClick={() => setModal('settings')}><Icon name="settings" size={18}/></button>
+        <button className="icon-button" aria-label={modalLabels.settings} title={modalLabels.settings} aria-haspopup="dialog" onClick={() => setModal('settings')}><Icon name="settings" size={18}/></button>
         <button className="icon-button has-badge" aria-label="文件列表" title={remote.items.length > 0 ? `文件列表 (${remote.items.length})` : '文件列表'} disabled={busy || syncBusy} onClick={() => { setModal('sync'); void remote.refresh(); }}><Icon name="folder" size={18}/>{remote.items.length > 0 && <span className="icon-badge">{remote.items.length}</span>}</button>
         <span className="divider-v" aria-hidden="true"/>
         <button className="button secondary" onClick={() => setModal('rules')}>计算规则</button>
@@ -278,7 +278,7 @@ function App() {
           {selectedMarker !== null && <button className="chip is-active selection-chip" aria-label="清除拍剪筛选" onClick={() => setSelectedMarker(null)}>{displayText(editorFor(selectedMarker)?.name ?? '未映射')} {groupLabel(selectedMarker)}<Icon name="close" size={12}/></button>}
         </div>
       </div>
-      <p className="detail-summary">{number(result.rawRowCount)} 行明细{result.excludedRowCount > 0 && `，排除 ${number(result.excludedRowCount)} 行后`}合并为 {number(result.videos.length)} 条视频</p>
+      {result.rawRowCount > 0 && <p className="detail-summary">{number(result.rawRowCount)} 行明细{result.excludedRowCount > 0 && `，排除 ${number(result.excludedRowCount)} 行后`}合并为 {number(result.videos.length)} 条视频</p>}
       <div className="detail-list">
         {videos.slice(page * 8, page * 8 + 8).map(video => {
           const band = metric === 'spend' ? video.spendBand : video.impressionBand;
@@ -299,16 +299,22 @@ function App() {
             </div></details>
           </article>;
         })}
-        {!videos.length && <p className="no-results">{files.length ? '没有找到匹配的视频，请调整搜索或分类。' : '导入后可查看每条视频的合并结果。'}</p>}
+        {!videos.length && <p className="no-results">{files.length ? '没有匹配的视频，请调整搜索或分类。' : '请先导入文件。'}</p>}
       </div>
-      <div className="drawer-footer"><span>共 {number(videos.length)} 条{videos.length > 0 ? `，显示 ${page * 8 + 1}–${Math.min(page * 8 + 8, videos.length)} 条` : ''}</span><div className="pagination"><button className="button ghost" disabled={page === 0} onClick={() => { setPage(page - 1); detailDialog.current?.querySelector('.detail-list')?.scrollTo(0, 0); }}>上一页</button><button className="button ghost" disabled={(page + 1) * 8 >= videos.length} onClick={() => { setPage(page + 1); detailDialog.current?.querySelector('.detail-list')?.scrollTo(0, 0); }}>下一页</button></div></div>
-    </dialog>
-    <dialog className={`modal glass glass-text ${modal && modal !== 'rules' ? `${modal}-dialog` : ''}`} data-refract ref={dialog} onCancel={event => { if (clearingCache) event.preventDefault(); else setModal(null); }} onClose={() => setModal(null)} aria-labelledby="modal-title" aria-describedby={modal === 'sync' ? 'sync-dialog-description' : undefined}>
-      <div className="modal-header">
-        <div>
-          <h2 id="modal-title">{modalLabels[modal ?? 'rules']}</h2>
-          {modal === 'sync' && <p id="sync-dialog-description">选择同一统计期间的同步文件。</p>}
+      {videos.length > 8 && <div className="drawer-footer">
+        <span>第 {page * 8 + 1}–{Math.min(page * 8 + 8, videos.length)} 条</span>
+        <div className="pagination">
+          <button className="button ghost" disabled={page === 0} onClick={() => { setPage(page - 1); detailDialog.current?.querySelector('.detail-list')?.scrollTo(0, 0); }}>上一页</button>
+          <button className="button ghost" disabled={(page + 1) * 8 >= videos.length} onClick={() => { setPage(page + 1); detailDialog.current?.querySelector('.detail-list')?.scrollTo(0, 0); }}>下一页</button>
         </div>
+      </div>}
+    </dialog>
+    <dialog className={`modal glass glass-text ${modal && modal !== 'rules' ? `${modal}-dialog` : ''}`} data-refract ref={dialog}
+      onCancel={event => { if (clearingCache) event.preventDefault(); else setModal(null); }}
+      onClose={event => { if (!event.currentTarget.open) setModal(null); }}
+      aria-labelledby="modal-title">
+      <div className="modal-header">
+        <h2 id="modal-title">{modalLabels[modal ?? 'rules']}</h2>
         <button className="icon-button" aria-label="关闭弹层" disabled={clearingCache} onClick={() => setModal(null)}><Icon name="close"/></button>
       </div>
       {modal === 'collect' ? <CollectionPanel onFiles={() => { setModal('sync'); void remote.refresh(); }}/> :
@@ -361,9 +367,9 @@ function App() {
             <h3>入档与目标统计</h3>
           </div>
           <ul className="rule-points">
-            <li>消耗 <strong>≥ {number(spendBands[0].min)} 元</strong>、展现 <strong>≥ 2 万次</strong> 起入档，区间左闭右开（含下限、不含上限），每条视频只计一档。</li>
+            <li>消耗 <strong>≥ {number(spendBands[0].min)} 元</strong>、展现 <strong>≥ 2 万次</strong> 起入档。各档含下限、不含上限，每条视频只计一档。</li>
             <li>低于最低档的视频单独计入「未入档」；文件列表支持同账户同期间覆盖更新。</li>
-            <li>文件名中的时间仅为导出时间，不作为统计期间；消耗门槛与目标条数可在<strong>配置中心</strong>调整。</li>
+            <li>文件名中的时间仅为导出时间，不作为统计期间。消耗门槛与目标条数可在<strong>{modalLabels.settings}</strong>调整。</li>
           </ul>
         </section>
       </div>}</div>}

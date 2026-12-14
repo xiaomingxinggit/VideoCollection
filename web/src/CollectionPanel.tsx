@@ -77,57 +77,68 @@ function useCollection() {
   return { state, command, pending, error, offline, setError };
 }
 
-function ConnectionSettings({ settings, busy, pending, command, onDirty }: {
-  settings: Status['settings'];
-  busy: boolean;
-  pending?: Action;
-  command: ReturnType<typeof useCollection>['command'];
-  onDirty: (dirty: boolean) => void;
-}) {
-  const [profile, setProfile] = useState(settings.profile);
+export function ConnectionSettings() {
+  const { state, pending, command, error, offline, setError } = useCollection();
+  const [profileDraft, setProfileDraft] = useState<string>();
   const [token, setToken] = useState('');
   const [clearToken, setClearToken] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const problem = offline ? '本地服务未连接，正在重试…' : error;
+  if (!state) return <div className="modal-body settings-body">
+    {problem ? <p role="alert" className="error-message">{problem}</p> : <p role="status">正在读取连接设置…</p>}
+  </div>;
+  const { settings } = state;
+  const profile = profileDraft ?? settings.profile;
+  const busy = Boolean(offline || pending || state.active);
   const changed = profile !== settings.profile || Boolean(token.trim()) || clearToken;
-  useEffect(() => onDirty(changed), [changed, onDirty]);
   async function save(event: React.FormEvent) {
     event.preventDefault();
+    if (!changed || busy) return;
     setFeedback('');
     const key = token.trim();
     if (await command('settings', { profile: profile.trim(), ...(clearToken ? { clearToken } : key ? { token: key } : {}) })) {
       setToken('');
-      setProfile(profile.trim());
+      setProfileDraft(undefined);
       setClearToken(false);
       setFeedback('连接设置已保存。');
     }
   }
-  return <details className="connection">
-    <summary><span>Chrome 连接设置</span><span>{settings.hasToken ? '自动配对' : '手动配对'}</span></summary>
-    <form onSubmit={save} onChange={() => setFeedback('')}>
-      <p>在已登录抖店的 Chrome 中安装 Playwright 扩展。使用默认配置时，直接在扩展中允许连接即可。</p>
-      <div className="collect-grid">
-        <label>Chrome 配置目录<input value={profile} onChange={event => setProfile(event.target.value)} required placeholder="Default" disabled={busy}/></label>
-        <label>扩展 Token（选填）<input type="password" autoComplete="new-password" value={token} placeholder={settings.hasToken ? '已加密保存，留空不变' : '仅在本机加密保存'} disabled={busy || clearToken} onChange={event => setToken(event.target.value)}/></label>
+  return <form className="settings-form" onSubmit={save} onChange={() => { setFeedback(''); setError(''); }}>
+    <div className="modal-body settings-body">
+      <div className="connection">
+        <div className="collect-line">
+          <strong>{settings.hasToken ? '自动配对' : '手动配对'}</strong>
+          {!window.desktopTheme && <a href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm"
+            target="_blank" rel="noopener noreferrer" title="在新标签页打开 Chrome 应用商店">
+            安装 Playwright 扩展<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12 12 4M5 4h7v7"/></svg>
+          </a>}
+        </div>
+        {!settings.hasToken && <p>登录抖店后，在 Playwright 扩展中允许连接。</p>}
+        <label>Chrome 配置目录<input value={profile} onChange={event => setProfileDraft(event.target.value)} required placeholder="Default" disabled={busy}/></label>
+        <label>扩展 Token（选填）<input type="password" autoComplete="new-password" value={token} placeholder={settings.hasToken ? '已加密保存，留空不变' : '粘贴扩展 Token 或完整配置行'} disabled={busy || clearToken} onChange={event => setToken(event.target.value)}/></label>
+        <p>Token 仅在本机加密保存，用于自动配对。</p>
+        {settings.hasToken && <label className="period-confirm"><input type="checkbox" disabled={busy} checked={clearToken} onChange={event => { setClearToken(event.target.checked); setToken(''); }}/>清除已保存的 Token</label>}
       </div>
-      {settings.hasToken && <label className="period-confirm"><input type="checkbox" disabled={busy} checked={clearToken} onChange={event => { setClearToken(event.target.checked); setToken(''); }}/>清除已保存的 Token</label>}
-      <div className="collect-line">
-        <button className="button secondary" type="submit" disabled={!changed || busy}>{pending === 'settings' ? '保存中…' : '保存设置'}</button>
-        <button className="button ghost" type="button" disabled={busy || changed} onClick={async () => {
+      {problem && <p className="error-message" role="alert">{problem}</p>}
+    </div>
+    <div className="modal-footer settings-footer">
+      <span role="status">{state.active ? '请等待当前操作完成' : changed ? '保存后生效' : feedback}</span>
+      <div className="settings-actions">
+        <button className="button secondary" type="button" disabled={busy || changed} onClick={async () => {
           setFeedback('');
           if (await command('test')) setFeedback('扩展连接成功。');
         }}>{pending === 'test' ? '等待扩展确认…' : '测试连接'}</button>
-        <span role="status">{changed ? '保存后生效' : feedback}</span>
+        <button className="button primary" type="submit" disabled={!changed || busy}>{pending === 'settings' ? '保存中…' : '保存设置'}</button>
       </div>
-    </form>
-  </details>;
+    </div>
+  </form>;
 }
 
-function CollectionForm({ state, command, pending, offline, source, onFiles, dirty }: {
+function CollectionForm({ state, command, pending, offline, source, onFiles }: {
   state: Status;
   command: ReturnType<typeof useCollection>['command'];
   pending?: Action;
   offline: boolean;
-  dirty: boolean;
   source: Source;
   onFiles: () => void;
 }) {
@@ -197,7 +208,7 @@ function CollectionForm({ state, command, pending, offline, source, onFiles, dir
         </div>)}
       </details>}
     </section>}
-    {!job && <p className="collect-help">{source === 'all' ? '千川采集完成后自动进入罗盘。' : source === 'qianchuan' ? '依次采集推直播间和推商品素材。' : '采集观看次数超过 2 万的自营视频。'}结果会保存到文件列表。</p>}
+    {!job && source !== 'all' && <p className="collect-help">{source === 'qianchuan' ? '依次采集推直播间和推商品素材。' : '仅采集观看次数超过 2 万的自营视频。'}</p>}
     {state.active && state.active !== source && Object.hasOwn(platforms, state.active) && <p role="status">{platforms[state.active as Source]}正在采集，请切换平台查看进度。</p>}
     <div className="collect-line collect-actions">
       {job && <button className="button ghost destructive" disabled={busy} onClick={() => confirm.current?.showModal()}>重置任务</button>}
@@ -205,8 +216,8 @@ function CollectionForm({ state, command, pending, offline, source, onFiles, dir
       {job?.phase === 'running'
         ? <button className="button primary" disabled={!!pending || offline || state.active !== source} onClick={() => void command('pause', control)}>暂停</button>
         : job?.phase === 'paused'
-          ? <button className="button primary" disabled={busy || dirty} onClick={() => void command('resume', control)}>继续</button>
-          : <button className="button primary" disabled={busy || dirty || invalid} onClick={() => void command('start', { source, selection, period })}>开始采集</button>}
+          ? <button className="button primary" disabled={busy} onClick={() => void command('resume', control)}>继续</button>
+          : <button className="button primary" disabled={busy || invalid} onClick={() => void command('start', { source, selection, period })}>开始采集</button>}
     </div>
     <dialog className="collect-confirm" ref={confirm} aria-labelledby="reset-title" onCancel={event => event.stopPropagation()} onClose={event => event.stopPropagation()}>
       <h3 id="reset-title">重置{platforms[source]}任务？</h3><p>将清除本次进度和日期，已保存的文件仍可在文件列表中查看。</p>
@@ -224,7 +235,6 @@ function CollectionForm({ state, command, pending, offline, source, onFiles, dir
 export function CollectionPanel({ onFiles }: { onFiles: () => void }) {
   const { state, pending, command, error, offline, setError } = useCollection();
   const [picked, setPicked] = useState<Source>();
-  const [dirty, setDirty] = useState(false);
   const initial = useRef<Source | null>(null);
   if (state && !initial.current) {
     const sources = Object.keys(platforms) as Source[];
@@ -232,15 +242,12 @@ export function CollectionPanel({ onFiles }: { onFiles: () => void }) {
   }
   const source = picked ?? initial.current ?? 'all';
   return <div className="modal-body collection-body">
-    {state && <>
-      <div className="segmented collect-platforms" role="group" aria-label="采集平台">
-        {(Object.keys(platforms) as Source[]).map(key => <button key={key} className={source === key ? 'selected' : ''} disabled={!!pending}
-          aria-pressed={source === key} onClick={() => { setPicked(key); setError(''); }}>{platforms[key]}</button>)}
-      </div>
-      <ConnectionSettings settings={state.settings} busy={Boolean(offline || pending || state.active)} pending={pending} command={command} onDirty={setDirty}/>
-    </>}
+    {state && <div className="segmented collect-platforms" role="group" aria-label="采集平台">
+      {(Object.keys(platforms) as Source[]).map(key => <button key={key} className={source === key ? 'selected' : ''} disabled={!!pending}
+        aria-pressed={source === key} onClick={() => { setPicked(key); setError(''); }}>{platforms[key]}</button>)}
+    </div>}
     {offline ? <p className="error-message" role="alert">本地服务未连接，正在重试…</p> : error && <p role="alert" className="error-message">{error}</p>}
-    {state ? <CollectionForm key={source} state={state} source={source} command={command} pending={pending} dirty={dirty} offline={offline} onFiles={onFiles}/>
+    {state ? <CollectionForm key={source} state={state} source={source} command={command} pending={pending} offline={offline} onFiles={onFiles}/>
       : !offline && <p role="status">正在读取任务…</p>}
   </div>;
 }

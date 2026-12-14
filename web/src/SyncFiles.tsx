@@ -139,7 +139,7 @@ export function SyncFiles({ remote, uploads, onImport, onBusy }: {
     <div className="modal-body sync-body">
       {!files.length && !remote.error && <div className="sync-empty" role="status">
         <p>{remote.loading ? '正在读取文件…' : '还没有采集文件'}</p>
-        {!remote.loading && <span>在“数据采集”中选择平台和日期，完成后文件会出现在这里。</span>}
+        {!remote.loading && <span>可从「数据采集」获取文件。</span>}
       </div>}
       {files.length > 0 && <ul className="sync-file-list" aria-label="本期间的同步文件">{files.map(file => {
         const upload = uploads.find(item => item.id === `sync:${file.id}`);
@@ -167,7 +167,7 @@ export function SyncFiles({ remote, uploads, onImport, onBusy }: {
     </div>
     <div className="sync-footer">
       {message && <p className="error-message" role="alert">{message.replaceAll('\u00b7', ' ')}</p>}
-      {periodConflict && currentPeriod && <p className="notice info" role="status">当前计算的统计期间为 {periodLabel(currentPeriod)}。要加入本期间的文件，请先清空当前计算，可在“上传文件”中操作。</p>}
+      {periodConflict && currentPeriod && <p className="notice info" role="status">当前统计期间为 {periodLabel(currentPeriod)}。切换期间前，请在「上传文件」中清空当前计算。</p>}
       {needsConfirmation && <label className="period-confirm">
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmedPeriod(event.target.checked ? period : '')}/>
         <span>本地文件也属于 {periodLabel(period)}</span>

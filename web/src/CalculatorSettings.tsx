@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Activity, useEffect, useRef, useState } from 'react';
+import { ConnectionSettings } from './CollectionPanel';
 import { DEFAULT_SPEND_THRESHOLDS, formatSpendThreshold, type EditorMapping } from './domain';
 import { saveCalculatorConfig, validateCalculatorConfig, type CalculatorConfig, type CalculatorConfigIssue } from './calculatorConfig';
 
@@ -96,7 +97,7 @@ export function CalculatorSettings({ config, defaults, onSave, onCancel }: {
   onSave: (config: CalculatorConfig) => void;
   onCancel: () => void;
 }) {
-  const [section, setSection] = useState<'mappings' | 'targets'>('mappings');
+  const [section, setSection] = useState<'mappings' | 'targets' | 'connection'>('mappings');
   const [mappings, setMappings] = useState(() => mappingDrafts(config.editorMappings));
   const [targets, setTargets] = useState(() => config.spendTargets.map(String));
   const [thresholds, setThresholds] = useState(() => (config.spendThresholds ?? DEFAULT_SPEND_THRESHOLDS).map(String));
@@ -170,20 +171,13 @@ export function CalculatorSettings({ config, defaults, onSave, onCancel }: {
     onSave(next);
   }
 
-  return (
+  const calculatorForm = section !== 'connection' && (
     <form className="settings-form" ref={form} noValidate onSubmit={submit}>
-      <div className="settings-nav">
-        <div className="segmented" role="group" aria-label="配置类别">
-          <button type="button" data-settings-start className={section === 'mappings' ? 'selected' : ''} aria-pressed={section === 'mappings'} onClick={() => setSection('mappings')}>映射关系</button>
-          <button type="button" className={section === 'targets' ? 'selected' : ''} aria-pressed={section === 'targets'} onClick={() => setSection('targets')}>考核目标</button>
-        </div>
-      </div>
-
       <div className="modal-body settings-body">
         {section === 'mappings' ? (
           <>
             <div className="settings-section-header">
-              <p id="mapping-help">输入后按回车添加标签，优先匹配颜文字。</p>
+              <p id="mapping-help">按回车添加标签。</p>
               <button ref={addButton} type="button" className="button secondary" onClick={addMapping}>+ 添加拍剪</button>
             </div>
             {mappings.length ? (
@@ -262,7 +256,7 @@ export function CalculatorSettings({ config, defaults, onSave, onCancel }: {
         ) : (
           <div className="targets-section">
             <div className="settings-section-header">
-              <p>修改任意档位的下限或上限（元），相邻档位会自动联动衔接。</p>
+              <p>相邻档位的上下限会自动同步。</p>
             </div>
             <div className="target-table-head" aria-hidden="true">
               <span>档位</span>
@@ -363,5 +357,22 @@ export function CalculatorSettings({ config, defaults, onSave, onCancel }: {
         </div>
       </div>
     </form>
+  );
+
+  return (
+    <>
+      <div className="settings-nav">
+        <div className="segmented" role="group" aria-label="设置类别">
+          <button type="button" data-settings-start className={section === 'mappings' ? 'selected' : ''} aria-pressed={section === 'mappings'} onClick={() => setSection('mappings')}>映射关系</button>
+          <button type="button" className={section === 'targets' ? 'selected' : ''} aria-pressed={section === 'targets'} onClick={() => setSection('targets')}>考核目标</button>
+          <button type="button" className={section === 'connection' ? 'selected' : ''} aria-pressed={section === 'connection'} onClick={() => setSection('connection')}>Chrome 连接</button>
+        </div>
+      </div>
+
+      <Activity mode={section === 'connection' ? 'visible' : 'hidden'}>
+        <ConnectionSettings/>
+      </Activity>
+      {calculatorForm}
+    </>
   );
 }

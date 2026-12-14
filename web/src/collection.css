@@ -40,17 +40,19 @@
 .collection-stages li:first-child::after { content: '→'; position: absolute; right: 0; font-size: 1.125rem; color: var(--muted); }
 .collection-stages span { color: var(--muted); font-size: 0.8125rem; }
 .collection-body summary { cursor: pointer; min-height: 32px; line-height: 2; }
-.connection { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
-.connection summary span:last-child { float: right; font-size: 0.8125rem; color: var(--muted); }
-.connection form, .collect-period { display: grid; gap: 10px; }
-.connection form { margin: 10px 0 4px; }
-.connection form p, .collect-line span, .collect-help, .collect-status p, .collect-confirm p {
+.connection, .collect-period { display: grid; gap: 10px; }
+.connection { margin-top: 12px; font-size: 0.875rem; }
+.connection a { display: inline-flex; align-items: center; gap: 3px; text-underline-offset: 3px; }
+.connection a svg { width: 1em; height: 1em; }
+.connection label:not(.period-confirm) { margin-top: 10px; }
+.connection input::placeholder { color: var(--muted); opacity: 1; }
+.connection p, .collect-line span, .collect-help, .collect-status p, .collect-confirm p {
   font-size: 0.8125rem;
   color: var(--muted);
 }
 .collect-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.collection-body label:not(.period-confirm) { display: grid; gap: 6px; font-weight: 500; min-width: 0; }
-.collection-body input:not([type='checkbox']), .collection-body select {
+:is(.collection-body, .connection) label:not(.period-confirm) { display: grid; gap: 6px; font-weight: 500; min-width: 0; }
+:is(.collection-body, .connection) input:not([type='checkbox']), .collection-body select {
   width: 100%;
   min-width: 0;
   height: 40px;
@@ -80,7 +82,6 @@
   .collection-stages .stage-index { width: 24px; height: 24px; }
   .collection-stages li:first-child { padding-right: 16px; }
   .collect-grid { grid-template-columns: 1fr; }
-  .connection summary span:last-child { display: block; float: none; }
   .collect-actions .button { padding-inline: 10px; }
   .collect-actions { gap: 6px; }
 }
